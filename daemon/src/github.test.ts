@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { createHmac, createVerify, generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+// Configure a throwaway data dir and app credentials before the daemon modules load.
+const dir = mkdtempSync(join(tmpdir(), 'vcf-gh-'));
+const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const pemPath = join(dir, 'key.pem');
+writeFileSync(pemPath, privateKey.export({ type: 'pkcs1', format: 'pem' }));
+const SECRET = 'test-webhook-secret';
+Object.assign(process.env, {
+  VCF_DATA_DIR: dir,
+  GITHUB_APP_ID: '12345',
+  GITHUB_APP_PRIVATE_KEY_PATH: pemPath,
+  GITHUB_WEBHOOK_SECRET: SECRET,
+});
+
+const { makeStore, openDb } = await import('./db.ts');
+const { appJwt, applyGithubEvent, ciState, verifyGithubSignature } = await import('./github.ts');
+const { publicApp } = await import('./server.ts');
+const { createWorkflow } = await import('./workflow.ts');
+
+const sign = (body: string) => 'sha256=' + createHmac('sha256', SECRET).update(body).digest('hex');
+
+function freshApp() {
+  const store = makeStore(openDb(':memory:'));
+  const app = publicApp(store, createWorkflow(store, { holdSeconds: 1 }));
+  return { store, app };
+}
+
+const prPayload = (sha: string, extra: Record<string, unknown> = {}) => ({
+  action: 'opened',
+  repository: { full_name: 'me/repo' },
+  installation: { id: 77 },
+  pull_request: {
+    number: 5,
+    title: 'Add thing',
+    state: 'open',
+    draft: false,
+    merged: false,
+    html_url: 'https://github.com/me/repo/pull/5',
+    head: { ref: 'feature', sha },
+    base: { ref: 'main' },
+    user: { login: 'me' },
+    ...extra,
+  },
+});
+
+const post = (app: ReturnType<typeof freshApp>['app'], event: string, body: unknown, opts: { sig?: string; delivery?: string } = {}) => {
+  const raw = JSON.stringify(body);
+  return app.request('/github/webhook', {
+    method: 'POST',
+    body: raw,
+    headers: {
+      'content-type': 'application/json',
+      'x-github-event': event,
+      'x-github-delivery': opts.delivery ?? crypto.randomUUID(),
+      'x-hub-signature-256': opts.sig ?? sign(raw),
+    },
+  });
+};
+
+const settle = () => new Promise((r) => setImmediate(r));
+
+test('GitHub signature: accepts the right HMAC, rejects others', () => {
+  const body = '{"a":1}';
+  assert.equal(verifyGithubSignature(body, sign(body), SECRET), true);
+  assert.equal(verifyGithubSignature(body + ' ', sign(body), SECRET), false);
+  assert.equal(verifyGithubSignature(body, 'sha256=00', SECRET), false);
+  assert.equal(verifyGithubSignature(body, undefined, SECRET), false);
+  assert.equal(verifyGithubSignature(body, sign(body), ''), false);
+});
+
+test('app JWT is RS256 and verifies with the public key', () => {
+  const jwt = appJwt('12345', privateKey.export({ type: 'pkcs1', format: 'pem' }) as string, 1_000_000);
+  const [h, b, s] = jwt.split('.');
+  assert.deepEqual(JSON.parse(Buffer.from(h, 'base64url').toString()), { alg: 'RS256', typ: 'JWT' });
+  assert.deepEqual(JSON.parse(Buffer.from(b, 'base64url').toString()), { iat: 999_940, exp: 1_000_540, iss: '12345' });
+  const ok = createVerify('RSA-SHA256').update(`${h}.${b}`).verify(publicKey, Buffer.from(s, 'base64url'));
+  assert.equal(ok, true);
+});
+
+test('webhook rejects a bad signature', async () => {
+  const { app, store } = freshApp();
+  const res = await post(app, 'pull_request', prPayload('aaa'), { sig: 'sha256=' + '0'.repeat(64) });
+  assert.equal(res.status, 401);
+  await settle();
+  assert.equal(store.listPrs('all').length, 0);
+});
+
+test('webhook stores PRs and keeps our own columns on update', async () => {
+  const { app, store } = freshApp();
+  assert.equal((await post(app, 'pull_request', prPayload('aaa'))).status, 202);
+  await settle();
+  store.updatePr('me/repo', 5, { session_id: 'sess-1', alerted_sha: 'aaa' });
+  await post(app, 'pull_request', { ...prPayload('bbb', { title: 'Renamed' }), action: 'synchronize' });
+  await settle();
+  const pr = store.getPr('me/repo', 5)!;
+  assert.equal(pr.head_sha, 'bbb');
+  assert.equal(pr.title, 'Renamed');
+  assert.equal(pr.installation_id, 77);
+  assert.equal(pr.session_id, 'sess-1');
+  assert.equal(pr.alerted_sha, 'aaa');
+});
+
+test('webhook drops redeliveries of the same delivery ID', async () => {
+  const { app, store } = freshApp();
+  await post(app, 'pull_request', prPayload('aaa'), { delivery: 'd-1' });
+  await settle();
+  store.updatePr('me/repo', 5, { slack_ts: 'x' });
+  const again = await post(app, 'pull_request', { ...prPayload('zzz'), action: 'synchronize' }, { delivery: 'd-1' });
+  assert.deepEqual(await again.json(), { ok: true, duplicate: true });
+  await settle();
+  assert.equal(store.getPr('me/repo', 5)!.head_sha, 'aaa');
+});
+
+test('ping is answered', async () => {
+  const { app } = freshApp();
+  const res = await post(app, 'ping', { zen: 'hi' });
+  assert.equal(res.status, 200);
+});
+
+test('check runs, suites and statuses are stored per commit', async () => {
+  const { app, store } = freshApp();
+  const repository = { full_name: 'me/repo' };
+  await post(app, 'check_run', { action: 'created', repository, check_run: { name: 'test', head_sha: 'aaa', status: 'in_progress', conclusion: null } });
+  await post(app, 'check_suite', { action: 'completed', repository, check_suite: { head_sha: 'aaa', status: 'completed', conclusion: 'success', app: { slug: 'github-actions' } } });
+  await post(app, 'status', { repository, sha: 'aaa', context: 'ci/vercel', state: 'pending' });
+  await settle();
+  assert.equal(ciState(store.checksFor('me/repo', 'aaa')), 'pending');
+
+  await post(app, 'check_run', { action: 'completed', repository, check_run: { name: 'test', head_sha: 'aaa', status: 'completed', conclusion: 'success' } });
+  await post(app, 'status', { repository, sha: 'aaa', context: 'ci/vercel', state: 'success' });
+  await settle();
+  const checks = store.checksFor('me/repo', 'aaa');
+  assert.equal(checks.length, 3);
+  assert.equal(ciState(checks), 'passed');
+});
+
+test('ciState', () => {
+  const run = (status: string, conclusion: string | null) => ({ kind: 'run' as const, status, conclusion });
+  assert.equal(ciState([]), 'none');
+  assert.equal(ciState([{ kind: 'suite', status: 'queued', conclusion: null }]), 'none');
+  assert.equal(ciState([run('completed', 'success'), run('completed', 'skipped'), run('completed', 'neutral')]), 'passed');
+  assert.equal(ciState([run('completed', 'success'), run('queued', null)]), 'pending');
+  assert.equal(ciState([run('completed', 'failure'), run('queued', null)]), 'failed');
+  assert.equal(ciState([{ kind: 'status', status: 'completed', conclusion: 'error' }]), 'failed');
+});
+
+test('applyGithubEvent ignores events without a repository', () => {
+  const store = makeStore(openDb(':memory:'));
+  assert.match(applyGithubEvent(store, 'pull_request', {}), /ignored/);
+});

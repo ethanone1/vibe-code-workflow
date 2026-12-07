@@ -23,7 +23,12 @@ export const config = {
   slackChannel: env.SLACK_CHANNEL || '',
   // Hooks are installed with a 600 s timeout; keep the hold well under it.
   approvalHoldSeconds: Math.min(int(env.VCF_APPROVAL_HOLD_SECONDS, 120), 540),
+  dataDir,
   dbPath: join(dataDir, 'vcf.db'),
+  // GitHub App. Leave blank to use the files the /github/setup flow saves in the data dir.
+  githubAppId: env.GITHUB_APP_ID || '',
+  githubPrivateKeyPath: env.GITHUB_APP_PRIVATE_KEY_PATH || '',
+  githubWebhookSecret: env.GITHUB_WEBHOOK_SECRET || '',
   webDist: join(repoRoot, 'web', 'dist'),
 };
 

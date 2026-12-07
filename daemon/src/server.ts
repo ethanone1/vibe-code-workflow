@@ -5,6 +5,18 @@ import { colorFor, palette } from './colors.ts';
 import { config } from './config.ts';
 import type { Store } from './db.ts';
 import { goPage } from './go.ts';
+import {
+  applyGithubEvent,
+  ciState,
+  convertManifestCode,
+  githubCreds,
+  setupDonePage,
+  setupErrorPage,
+  setupPage,
+  takeSetupState,
+  verifyGithubSignature,
+  type GithubPayload,
+} from './github.ts';
 import { verifySlackSignature } from './slack.ts';
 import type { HookPayload, Workflow } from './workflow.ts';
 
@@ -75,6 +87,45 @@ export function publicApp(store: Store, workflow: Workflow) {
     return c.body(null, 200);
   });
 
+  // GitHub App webhook. Must bypass Cloudflare Access; the X-Hub-Signature-256 HMAC is the auth.
+  app.post('/github/webhook', async (c) => {
+    const raw = Buffer.from(await c.req.arrayBuffer());
+    if (!githubCreds()) return c.text('GitHub App not set up', 503);
+    if (!verifyGithubSignature(raw, c.req.header('x-hub-signature-256'))) return c.text('bad signature', 401);
+    const event = c.req.header('x-github-event') ?? '';
+    const delivery = c.req.header('x-github-delivery') ?? '';
+    if (event === 'ping') return c.json({ ok: true, pong: true });
+    if (delivery && !store.claimDelivery(delivery, event)) return c.json({ ok: true, duplicate: true });
+    let payload: GithubPayload;
+    try {
+      payload = JSON.parse(raw.toString('utf8')) as GithubPayload;
+    } catch {
+      return c.text('bad json', 400);
+    }
+    // Answer GitHub at once (it times out after 10 s); store afterwards.
+    setImmediate(() => {
+      try {
+        console.log(`[vcf] github ${applyGithubEvent(store, event, payload)}`);
+      } catch (err) {
+        console.error('[vcf] github event failed:', err);
+      }
+    });
+    return c.json({ ok: true }, 202);
+  });
+
+  // One-click GitHub App creation (manifest flow). Behind Cloudflare Access.
+  app.get('/github/setup', (c) => c.html(setupPage(config.publicBaseUrl)));
+
+  app.get('/github/setup/callback', async (c) => {
+    if (!takeSetupState(c.req.query('state'))) return c.html(setupErrorPage('This link expired or was already used. Start again.'), 400);
+    try {
+      return c.html(setupDonePage(await convertManifestCode(c.req.query('code') ?? '')));
+    } catch (err) {
+      console.error('[vcf] github setup failed:', err);
+      return c.html(setupErrorPage(err instanceof Error ? err.message : String(err)), 502);
+    }
+  });
+
   // ---- JSON API for the web app (behind Cloudflare Access) ----
   const withColor = <T extends { color: number }>(row: T) => ({ ...row, colorInfo: colorFor(row.color) });
 
@@ -91,6 +142,15 @@ export function publicApp(store: Store, workflow: Workflow) {
     if (!s) return c.json({ error: 'not found' }, 404);
     return c.json({ session: withColor(s), events: store.recentEvents(s.id), approvals: store.pendingApprovals(s.id) });
   });
+
+  app.get('/api/prs', (c) =>
+    c.json(
+      store.listPrs(c.req.query('state') === 'all' ? 'all' : 'open').map((pr) => {
+        const checks = store.checksFor(pr.repo, pr.head_sha);
+        return { ...pr, ci: ciState(checks), checks };
+      }),
+    ),
+  );
 
   app.get('/api/approvals', (c) => c.json(store.pendingApprovals()));
 

@@ -32,6 +32,38 @@ export interface ApprovalRow {
   decided_at: string | null;
 }
 
+export interface PrRow {
+  repo: string;
+  number: number;
+  title: string;
+  head_ref: string;
+  head_sha: string;
+  base_ref: string;
+  author: string | null;
+  state: 'open' | 'closed';
+  draft: number;
+  merged: number;
+  url: string;
+  installation_id: number | null;
+  session_id: string | null;
+  slack_ts: string | null;
+  alerted_sha: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CheckRow {
+  repo: string;
+  head_sha: string;
+  /** run = check run, suite = check suite, status = commit status */
+  kind: 'run' | 'suite' | 'status';
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string | null;
+  updated_at: string;
+}
+
 export function openDb(path: string) {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -71,6 +103,43 @@ export function openDb(path: string) {
       at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS events_session ON events(session_id, id);
+    CREATE TABLE IF NOT EXISTS prs (
+      repo TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      head_ref TEXT NOT NULL,
+      head_sha TEXT NOT NULL,
+      base_ref TEXT NOT NULL,
+      author TEXT,
+      state TEXT NOT NULL,
+      draft INTEGER NOT NULL DEFAULT 0,
+      merged INTEGER NOT NULL DEFAULT 0,
+      url TEXT NOT NULL,
+      installation_id INTEGER,
+      session_id TEXT,
+      slack_ts TEXT,
+      alerted_sha TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (repo, number)
+    );
+    CREATE INDEX IF NOT EXISTS prs_head ON prs(repo, head_sha);
+    CREATE TABLE IF NOT EXISTS checks (
+      repo TEXT NOT NULL,
+      head_sha TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      name TEXT NOT NULL,
+      status TEXT NOT NULL,
+      conclusion TEXT,
+      url TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (repo, head_sha, kind, name)
+    );
+    CREATE TABLE IF NOT EXISTS github_deliveries (
+      id TEXT PRIMARY KEY,
+      event TEXT NOT NULL,
+      at TEXT NOT NULL
+    );
   `);
   return db;
 }
@@ -137,6 +206,60 @@ export function makeStore(db: Db) {
         .prepare("UPDATE approvals SET status = ?, decided_via = ?, decided_at = ? WHERE id = ? AND status = 'pending'")
         .run(status, via, now(), id);
       return r.changes === 1;
+    },
+
+    // ---- GitHub ----
+    /** Records a webhook delivery ID. Returns false if it was already seen (a redelivery). */
+    claimDelivery(id: string, event: string) {
+      const r = db.prepare('INSERT OR IGNORE INTO github_deliveries (id, event, at) VALUES (?, ?, ?)').run(id, event, now());
+      if (r.changes === 1 && Math.random() < 0.01) {
+        db.prepare('DELETE FROM github_deliveries WHERE at < ?').run(new Date(Date.now() - 30 * 86_400_000).toISOString());
+      }
+      return r.changes === 1;
+    },
+    /** Inserts or refreshes a PR from GitHub. Keeps our own columns (session_id, slack_ts, alerted_sha). */
+    upsertPr(p: Omit<PrRow, 'session_id' | 'slack_ts' | 'alerted_sha' | 'created_at' | 'updated_at'>) {
+      const t = now();
+      db.prepare(
+        `INSERT INTO prs (repo, number, title, head_ref, head_sha, base_ref, author, state, draft, merged, url, installation_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (repo, number) DO UPDATE SET
+           title = excluded.title, head_ref = excluded.head_ref, head_sha = excluded.head_sha, base_ref = excluded.base_ref,
+           author = excluded.author, state = excluded.state, draft = excluded.draft, merged = excluded.merged, url = excluded.url,
+           installation_id = COALESCE(excluded.installation_id, prs.installation_id), updated_at = excluded.updated_at`,
+      ).run(p.repo, p.number, p.title, p.head_ref, p.head_sha, p.base_ref, p.author, p.state, p.draft, p.merged, p.url, p.installation_id, t, t);
+    },
+    touchPr(repo: string, number: number) {
+      db.prepare('UPDATE prs SET updated_at = ? WHERE repo = ? AND number = ?').run(now(), repo, number);
+    },
+    getPr(repo: string, number: number) {
+      return db.prepare('SELECT * FROM prs WHERE repo = ? AND number = ?').get(repo, number) as PrRow | undefined;
+    },
+    prsForSha(repo: string, sha: string) {
+      return db.prepare('SELECT * FROM prs WHERE repo = ? AND head_sha = ?').all(repo, sha) as unknown as PrRow[];
+    },
+    listPrs(state: 'open' | 'all' = 'open') {
+      return (
+        state === 'open'
+          ? db.prepare("SELECT * FROM prs WHERE state = 'open' ORDER BY updated_at DESC LIMIT 200").all()
+          : db.prepare('SELECT * FROM prs ORDER BY updated_at DESC LIMIT 200').all()
+      ) as unknown as PrRow[];
+    },
+    updatePr(repo: string, number: number, patch: Partial<Pick<PrRow, 'session_id' | 'slack_ts' | 'alerted_sha'>>) {
+      const keys = Object.keys(patch) as (keyof typeof patch)[];
+      if (!keys.length) return;
+      const sets = keys.map((k) => `${k} = ?`).concat('updated_at = ?');
+      db.prepare(`UPDATE prs SET ${sets.join(', ')} WHERE repo = ? AND number = ?`).run(...keys.map((k) => patch[k] ?? null), now(), repo, number);
+    },
+    upsertCheck(c: Omit<CheckRow, 'updated_at'>) {
+      db.prepare(
+        `INSERT INTO checks (repo, head_sha, kind, name, status, conclusion, url, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (repo, head_sha, kind, name) DO UPDATE SET
+           status = excluded.status, conclusion = excluded.conclusion, url = COALESCE(excluded.url, checks.url), updated_at = excluded.updated_at`,
+      ).run(c.repo, c.head_sha, c.kind, c.name, c.status, c.conclusion, c.url, now());
+    },
+    checksFor(repo: string, sha: string) {
+      return db.prepare('SELECT * FROM checks WHERE repo = ? AND head_sha = ? ORDER BY kind, name').all(repo, sha) as unknown as CheckRow[];
     },
   };
 }

@@ -9,7 +9,8 @@ Phone: Slack alerts ──tap──► Chrome ──► Cloudflare Tunnel + Acce
                                                │
 Desktop ───────────────────────────────────────▼
   daemon (Node + Hono + SQLite)
-   ├─ :8787 public  web app, /api, /go, /slack/actions      ← tunnel points here
+   ├─ :8787 public  web app, /api, /go, /slack/actions,     ← tunnel points here
+   │                /github/webhook
    ├─ :8788 local   /hooks                                  ← Claude Code hooks (never tunneled)
    └─ posts to Slack: one thread per workflow, buttons for approvals
 ```
@@ -28,7 +29,11 @@ Desktop ────────────────────────
 - **Web app**: a "Waiting on you" list, workflow pages with an activity log, and approval pages.
 - **Fail-open**: if the daemon is down, the hook exits silently and Claude behaves normally.
 
-Not built yet: GitHub (PRs, CI-passed alerts, merge), Linear (status alerts, "needs attention"
+- **GitHub webhook** (no alerts yet): one GitHub App sends PR, review, check and status events
+  for your repos to `/github/webhook`. The daemon stores PRs and their CI results. `/api/prs`
+  lists open PRs with a CI verdict.
+
+Not built yet: GitHub alerts (CI passed), the PR page, merge, Linear (status alerts, "needs attention"
 rules), chatting from the web app, linking PRs and cards to workflows. See the Linear team
 **Vibe Code Flow (VCF)**.
 
@@ -64,8 +69,9 @@ Notification and PermissionRequest. Other settings and hooks are left alone.
 3. Point the tunnel at **`http://127.0.0.1:8787`** (use `127.0.0.1`, not `localhost`: on Windows
    `localhost` tries IPv6 first and the daemon listens on IPv4 only).
 4. In Cloudflare Zero Trust, add an **Access application** for the hostname that allows only
-   your email. Add two **Bypass** policies, which need no login:
+   your email. Add **Bypass** policies for these paths, which need no login:
    - `/slack/actions`: Slack can't log in. Requests are verified with Slack's signing secret.
+   - `/github/webhook`: GitHub can't log in. Requests are verified with the app's webhook secret.
    - `/go`: Slack's in-app browser isn't logged in. It only redirects to a page on this site.
 5. Set `VCF_PUBLIC_BASE_URL=https://vcf.<your-domain>` in `.env`.
 6. Run cloudflared as a Windows service (`cloudflared service install`) so it starts with Windows.
@@ -84,7 +90,30 @@ Never point the tunnel at port 8788. That port is for local hooks only.
    the channel and set the channel's notifications to "All new messages".
 5. Restart the daemon. Its startup log says `posting to …` instead of `DRY RUN`.
 
-### 5. Open links in Chrome, not Slack's browser
+### 5. GitHub App
+
+One app, installed on your account, covers every repo.
+
+1. Add `github/webhook` to the Access **Bypass** application (step 3).
+2. Open `https://vcf.<your-domain>/github/setup`. If your repos belong to an organization, type
+   its name (you must be an org owner or GitHub App manager), so the org owns the app. A private
+   app can only be installed on the account that owns it. Press **Create on GitHub**. GitHub
+   shows the app with its settings filled in. Change the name if it's taken, then create it.
+3. GitHub sends you back to the daemon, which saves the app's private key and webhook secret in
+   `~/.vcf/` (`github-app.pem`, `github-app.json`). Nothing goes in `.env` or the repo.
+4. Follow the **install** link, pick the organization, and choose **All repositories**.
+5. No restart needed. From the next start, the daemon's log shows `github  app <name>`.
+
+The app asks for: Pull requests (read/write), Contents (read/write, for merging), Checks (read),
+Commit statuses (read), Metadata (read). Events: Pull request, Pull request review, Check run,
+Check suite, Status. To create the app by hand instead, set `GITHUB_APP_ID`,
+`GITHUB_APP_PRIVATE_KEY_PATH` and `GITHUB_WEBHOOK_SECRET` in `.env`, with the webhook URL
+`https://vcf.<your-domain>/github/webhook`.
+
+GitHub's app page → **Advanced** shows recent deliveries and can redeliver them. The daemon drops
+deliveries it has already seen.
+
+### 6. Open links in Chrome, not Slack's browser
 
 Every Slack link goes through `/go`, which hands the page to Chrome:
 
@@ -94,7 +123,7 @@ Every Slack link goes through `/go`, which hands the page to Chrome:
 - **Android**: Slack opens Chrome Custom Tabs, which already share Chrome's login. For WebViews,
   `/go` uses an `intent://` link aimed at Chrome.
 
-### 6. Start with Windows
+### 7. Start with Windows
 
 Task Scheduler → Create Task → trigger **At log on** → action `npm` with arguments `start`,
 starting in this folder. Or use `pm2` / `nssm` if you prefer.

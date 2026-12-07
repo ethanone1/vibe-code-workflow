@@ -1,5 +1,6 @@
 import { serve } from '@hono/node-server';
 import { config, slackEnabled } from './config.ts';
+import { githubApi, githubCreds } from './github.ts';
 import { makeStore, openDb } from './db.ts';
 import { hookApp, publicApp } from './server.ts';
 import { createWorkflow } from './workflow.ts';
@@ -18,3 +19,13 @@ serve({ fetch: publicApp(store, workflow).fetch, port: config.publicPort, hostna
 console.log(`[vcf] db      ${config.dbPath}`);
 console.log(`[vcf] slack   ${slackEnabled ? `posting to ${config.slackChannel}` : 'DRY RUN (set SLACK_BOT_TOKEN and SLACK_CHANNEL in .env)'}`);
 console.log(`[vcf] approvals wait ${config.approvalHoldSeconds}s before falling back to Claude's own prompt`);
+
+const gh = githubCreds();
+if (!gh) {
+  console.log(`[vcf] github  not set up (open ${config.publicBaseUrl}/github/setup)`);
+} else {
+  githubApi<{ slug: string }>('/app', { as: 'app' }).then(
+    (a) => console.log(`[vcf] github  app ${a.slug} (ID ${gh.appId}), webhook at ${config.publicBaseUrl}/github/webhook`),
+    (err) => console.error(`[vcf] github  app ${gh.appId} could not authenticate:`, err instanceof Error ? err.message : err),
+  );
+}
