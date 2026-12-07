@@ -93,7 +93,11 @@ export interface CardRow {
   priority: number | null;
   session_id: string | null;
   link_manual: number;
+  /** Our link note in the workflow's thread. */
   slack_ts: string | null;
+  /** The status alert (Ready / In Review), and the status it was sent for. */
+  alert_ts: string | null;
+  alert_state: string | null;
   created_at: string;
   updated_at: string;
   synced_at: string;
@@ -281,6 +285,7 @@ export function openDb(path: string) {
     alert_state: 'TEXT',
     link_manual: 'INTEGER NOT NULL DEFAULT 0',
   });
+  addColumns('cards', { alert_ts: 'TEXT', alert_state: 'TEXT' });
   // Seed the branch history from sessions recorded before it existed.
   db.exec(`INSERT OR IGNORE INTO session_branches (session_id, repo, branch, seen_at)
            SELECT id, repo, branch, updated_at FROM sessions WHERE repo IS NOT NULL AND branch IS NOT NULL`);
@@ -473,7 +478,7 @@ export function makeStore(db: Db) {
       return db.prepare('SELECT * FROM cards WHERE identifier = ? COLLATE NOCASE').get(identifier) as CardRow | undefined;
     },
     /** Inserts or refreshes a card from Linear. Keeps our own columns (session_id, link_manual, slack_ts). */
-    upsertCard(c: Omit<CardRow, 'session_id' | 'link_manual' | 'slack_ts' | 'synced_at'>) {
+    upsertCard(c: Omit<CardRow, 'session_id' | 'link_manual' | 'slack_ts' | 'alert_ts' | 'alert_state' | 'synced_at'>) {
       db.prepare(
         `INSERT INTO cards (id, identifier, team_id, team_key, title, description, url, state_id, state_name, state_type,
                             assignee_id, assignee_name, labels, branch_name, priority, created_at, updated_at, synced_at)
@@ -534,6 +539,9 @@ export function makeStore(db: Db) {
     setCardSession(id: string, sessionId: string | null, manual: boolean) {
       const r = db.prepare('UPDATE cards SET session_id = ?, link_manual = ? WHERE id = ?').run(sessionId, manual ? 1 : 0, id);
       return r.changes === 1;
+    },
+    setCardAlert(id: string, ts: string | null, state: string | null) {
+      db.prepare('UPDATE cards SET alert_ts = ?, alert_state = ? WHERE id = ?').run(ts, state, id);
     },
     setCardSlackTs(id: string, ts: string | null) {
       db.prepare('UPDATE cards SET slack_ts = ? WHERE id = ?').run(ts, id);

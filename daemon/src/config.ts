@@ -21,7 +21,6 @@ export const config = {
   slackBotToken: env.SLACK_BOT_TOKEN || '',
   slackSigningSecret: env.SLACK_SIGNING_SECRET || '',
   slackChannel: env.SLACK_CHANNEL || '',
-  // Hooks are installed with a 600 s timeout; keep the hold well under it.
   // Linear, with VCF_ names so a LINEAR_API_KEY meant for another tool isn't picked up.
   // A personal API key (Settings → Account → Security & Access; read-only is enough).
   linearApiKey: env.VCF_LINEAR_API_KEY || '',
@@ -29,11 +28,16 @@ export const config = {
   linearWebhookSecret: env.VCF_LINEAR_WEBHOOK_SECRET || '',
   // Team keys to watch, comma-separated. Blank = every team you're a member of.
   linearTeams: (env.VCF_LINEAR_TEAMS || '').split(',').map((s) => s.trim()).filter(Boolean),
-  // A PR whose commit has no checks at all after this long counts as "CI passed".
+  // Statuses that alert when a card moves into them, by name. Per team: `M2C:Ready for QA|Review`.
+  linearAlertStates: env.VCF_LINEAR_ALERT_STATES || 'Ready,In Review',
+  // Alert on moves you make yourself too.
+  linearAlertOwnMoves: env.VCF_LINEAR_ALERT_OWN_MOVES === 'true',
   // Whose PRs alert (GitHub logins, comma-separated). PRs on a Claude session's branch always do.
   // Blank = every PR the app can see.
   githubAuthors: (env.VCF_GITHUB_AUTHORS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  // A PR whose commit has no checks at all after this long counts as "CI passed".
   noCiWaitSeconds: int(env.VCF_NO_CI_WAIT_SECONDS, 180),
+  // Hooks are installed with a 600 s timeout; keep the hold well under it.
   approvalHoldSeconds: Math.min(int(env.VCF_APPROVAL_HOLD_SECONDS, 120), 540),
   dataDir,
   dbPath: join(dataDir, 'vcf.db'),

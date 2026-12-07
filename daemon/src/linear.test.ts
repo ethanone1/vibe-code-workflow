@@ -36,6 +36,7 @@ const issue = (over: Partial<Issue> = {}): Issue => ({
   team: { id: 't-vcf', key: 'VCF' },
   state: { id: 's-ready', name: 'Ready', type: 'unstarted' },
   assignee: { id: 'u-me', name: 'Me' },
+  creator: { id: 'u-other', name: 'Other' },
   labels: { nodes: [] },
   history: { nodes: [] },
   comments: { nodes: [] },

@@ -1,4 +1,5 @@
 import { serve } from '@hono/node-server';
+import { createCardAlerts, parseAlertStates } from './cardAlerts.ts';
 import { createCardLinker } from './cardLinks.ts';
 import { config, slackEnabled } from './config.ts';
 import { githubApi, githubCreds } from './github.ts';
@@ -35,12 +36,26 @@ const prAlerts = createPrAlerts({
   onLinked: (pr) => void cards.onPrLinked(pr).catch(cardFail),
 });
 
+const cardAlerts = createCardAlerts({
+  store,
+  postInSession: workflow.postInSession,
+  post: slack.post,
+  update: slack.update,
+  states: parseAlertStates(config.linearAlertStates),
+  ownMoves: config.linearAlertOwnMoves,
+});
+
 const linearSync = config.linearApiKey
   ? createLinearSync({
       store,
       gql: linearGql(config.linearApiKey),
       teams: config.linearTeams,
-      onChange: (ch) => void cards.onCardChange(ch.card, ch.quiet).catch(cardFail),
+      // Link first, so the alert goes in the card's workflow thread.
+      onChange: (ch) =>
+        void cards
+          .onCardChange(ch.card, ch.quiet)
+          .catch(cardFail)
+          .then(() => cardAlerts.onCardChange(ch)),
     })
   : null;
 

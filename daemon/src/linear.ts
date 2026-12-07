@@ -52,6 +52,7 @@ const ISSUE_FIELDS = `
   team { id key }
   state { id name type }
   assignee { id name }
+  creator { id name }
   labels { nodes { name } }
   history(first: 50) { nodes { id createdAt actor { id name } fromState { name } toState { name } addedLabels { name } removedLabels { name } } }
   comments(first: 50) { nodes { id body createdAt user { id name } } }
@@ -74,6 +75,7 @@ export interface LinearIssue {
   team: { id: string; key: string };
   state: { id: string; name: string; type: string };
   assignee: Named;
+  creator: Named;
   labels: { nodes: { name: string }[] };
   history: {
     nodes: {
@@ -105,6 +107,8 @@ export interface CardChange {
   newComments: CardCommentRow[];
   /** Backfill: history we're catching up on, not news. Alerts should ignore it. */
   quiet: boolean;
+  /** Who created the card (for a card created straight into an alerting status). */
+  creator: { id: string; name: string } | null;
 }
 
 /** Turns Linear's history entries into our card events (one per status change or label change). */
@@ -200,7 +204,7 @@ export function createLinearSync(deps: LinearSyncDeps) {
     }
     const card = store.getCard(issue.id)!;
     if (deps.onChange && (!before || newEvents.length || newComments.length || before.updated_at !== card.updated_at)) {
-      deps.onChange({ card, created: !before, newEvents, newComments, quiet });
+      deps.onChange({ card, created: !before, newEvents, newComments, quiet, creator: issue.creator ?? null });
     }
   }
 

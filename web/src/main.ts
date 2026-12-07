@@ -149,7 +149,7 @@ function workflowOptions(sessions: Session[], current: string | undefined) {
 function cardCard(c: Card, sessions: Session[]) {
   const labels = c.labels.map((l) => `<span class="tag">${h(l)}</span>`).join(' ');
   return `<div class="card" style="--wf:${c.session?.colorInfo.hex ?? NEUTRAL}">
-    <div class="row"><strong><a href="${h(c.url)}" target="_blank" rel="noopener">${h(c.identifier)}</a> ${h(c.title)}</strong><span class="pill ${cardStatus(c)}">${h(c.state_name)}</span></div>
+    <div class="row"><strong><a href="/cards/${encodeURIComponent(c.identifier)}" data-link>${h(c.identifier)} ${h(c.title)}</a></strong><span class="pill ${cardStatus(c)}">${h(c.state_name)}</span></div>
     <div class="muted small">${c.assignee_name ? `${h(c.assignee_name)} · ` : ''}${ago(c.updated_at)}${labels ? ` · ${labels}` : ''}</div>
     <label class="small muted pick">Workflow
       <select data-card="${h(c.identifier)}">${workflowOptions(sessions, c.session?.id)}</select></label>
@@ -287,6 +287,30 @@ async function prPage(repo: string, number: string) {
     }`;
 }
 
+interface CardEvent { kind: string; from_state: string | null; to_state: string | null; actor_name: string | null; at: string }
+interface CardComment { user_name: string | null; body: string; created_at: string }
+
+const eventText = (e: CardEvent) =>
+  e.kind === 'state' ? `${e.from_state ?? '—'} → ${e.to_state}` : e.kind === 'label_added' ? `+ ${e.to_state}` : `− ${e.to_state}`;
+
+/** A card's page. Basic for now: status, workflow, history and comments. */
+async function cardPage(identifier: string) {
+  const [{ card: c, events, comments }, sessions] = await Promise.all([
+    api<{ card: Card; events: CardEvent[]; comments: CardComment[] }>(`/api/cards/${encodeURIComponent(identifier)}`),
+    api<Session[]>('/api/sessions'),
+  ]);
+  const color = c.session?.colorInfo.hex ?? NEUTRAL;
+  return `
+    <div class="hero" style="--wf:${color}">
+      <h1>${h(c.identifier)} ${h(c.title)}</h1>
+      <div class="row start"><span class="pill ${cardStatus(c)}">${h(c.state_name)}</span><a class="small" href="${h(c.url)}" target="_blank" rel="noopener">Open in Linear ↗</a></div>
+    </div>
+    ${cardCard(c, sessions).replace('class="card"', 'class="card compact"')}
+    ${comments.length ? `<h2>Comments</h2>${comments.map((m) => `<div class="comment"><div class="small"><strong>${h(m.user_name ?? 'Someone')}</strong> <span class="muted">${ago(m.created_at)}</span></div><div class="body">${h(m.body)}</div></div>`).join('')}` : ''}
+    <h2>History</h2>
+    <ul class="events">${events.map((e) => `<li><span class="muted small">${ago(e.at)}</span> ${h(eventText(e))}${e.actor_name ? ` <span class="muted small">by ${h(e.actor_name)}</span>` : ''}</li>`).join('') || '<li class="muted">Nothing yet.</li>'}</ul>`;
+}
+
 async function approvalPage(id: string) {
   const { approval, session } = await api<{ approval: Approval; session: Session | null }>(`/api/approvals/${encodeURIComponent(id)}`);
   return `${approvalCard(approval, session)}
@@ -301,6 +325,7 @@ async function render() {
     if ((m = path.match(/^\/sessions\/([^/]+)$/))) html = await sessionPage(decodeURIComponent(m[1]));
     else if ((m = path.match(/^\/approvals\/([^/]+)$/))) html = await approvalPage(decodeURIComponent(m[1]));
     else if ((m = path.match(/^\/prs\/([^/]+\/[^/]+)\/(\d+)$/))) html = await prPage(m[1], m[2]);
+    else if ((m = path.match(/^\/cards\/([^/]+)$/))) html = await cardPage(decodeURIComponent(m[1]));
     else html = await home();
     app.innerHTML = html;
     updated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;

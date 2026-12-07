@@ -48,7 +48,7 @@ button:disabled { opacity: 0.5; }
 .pill.failed { background: #fee2e2; color: #991b1b; }
 .pill.merged { background: #f3e8ff; color: #6b21a8; }
 .pick { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
-.pick select { font: inherit; flex: 1; padding: 0.35rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+.pick select { font: inherit; flex: 1; min-width: 0; padding: 0.35rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
 .row.start { justify-content: flex-start; align-items: center; gap: 0.75rem; margin-top: 0.4rem; }
 .card.compact { padding: 0.5rem 0.9rem; }
 .card.compact > .row, .card.compact > div.muted { display: none; }

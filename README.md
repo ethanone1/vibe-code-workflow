@@ -69,8 +69,18 @@ Desktop ────────────────────────
   The card shows on the workflow page in its color, and a quiet note (no notification) goes in
   the workflow's Slack thread. A card with no match shows in gray. Move or detach a card with the
   Workflow picker, like a PR; a card you set by hand is never re-linked.
+- **Card moved to Ready or In Review**: one Slack alert, in the card's workflow thread and color,
+  or on its own (📋) if it has none. It shows the move, the assignee and who moved it, with
+  **Open** (the card in the web app) and **Linear** buttons.
+  - When the card moves on (say to Done), the alert is edited to show that. Moving into an
+    alerting status again sends a new alert.
+  - Moves you make yourself don't alert, unless `VCF_LINEAR_ALERT_OWN_MOVES=true`.
+  - Which statuses alert: `VCF_LINEAR_ALERT_STATES` (default `Ready,In Review`), matched by name.
+    Teams that name them differently get their own list: `Ready,In Review,M2C:Ready for QA|Review`.
+  - A card created straight into one of those statuses alerts too. Moves more than 2 hours old
+    (caught up after the daemon was off) don't.
 
-Not built yet: leaving review comments, Linear status alerts and "needs attention" rules,
+Not built yet: leaving review comments, Linear "needs attention" alerts,
 a full card page, chatting from the web app. See the Linear team
 **Vibe Code Flow (VCF)**.
 
