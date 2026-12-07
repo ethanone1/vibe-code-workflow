@@ -1,0 +1,20 @@
+import { serve } from '@hono/node-server';
+import { config, slackEnabled } from './config.ts';
+import { makeStore, openDb } from './db.ts';
+import { hookApp, publicApp } from './server.ts';
+import { createWorkflow } from './workflow.ts';
+
+const store = makeStore(openDb(config.dbPath));
+const workflow = createWorkflow(store, { holdSeconds: config.approvalHoldSeconds });
+
+// Both listen on loopback only. cloudflared connects to the public port locally.
+serve({ fetch: hookApp(workflow).fetch, port: config.hookPort, hostname: '127.0.0.1' }, (i) =>
+  console.log(`[vcf] hooks   http://127.0.0.1:${i.port}/hooks (local only)`),
+);
+serve({ fetch: publicApp(store, workflow).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
+  console.log(`[vcf] public  http://127.0.0.1:${i.port}  ->  ${config.publicBaseUrl}`),
+);
+
+console.log(`[vcf] db      ${config.dbPath}`);
+console.log(`[vcf] slack   ${slackEnabled ? `posting to ${config.slackChannel}` : 'DRY RUN (set SLACK_BOT_TOKEN and SLACK_CHANNEL in .env)'}`);
+console.log(`[vcf] approvals wait ${config.approvalHoldSeconds}s before falling back to Claude's own prompt`);

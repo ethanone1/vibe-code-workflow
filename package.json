@@ -1,0 +1,19 @@
+{
+  "name": "vibe-code-workflow",
+  "private": true,
+  "type": "module",
+  "workspaces": ["daemon", "web"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "npm run dev -w daemon",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build -w web",
+    "start": "npm run build && npm run start -w daemon",
+    "typecheck": "npm run typecheck -w daemon && npm run typecheck -w web",
+    "test": "npm test -w daemon",
+    "hooks:project": "node hooks/install.mjs --project",
+    "hooks:global": "node hooks/install.mjs --global",
+    "hooks:uninstall": "node hooks/install.mjs --uninstall --global",
+    "hooks:print": "node hooks/install.mjs --print"
+  }
+}

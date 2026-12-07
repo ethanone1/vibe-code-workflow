@@ -1,0 +1,132 @@
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize, sep } from 'node:path';
+import { Hono } from 'hono';
+import { colorFor, palette } from './colors.ts';
+import { config } from './config.ts';
+import type { Store } from './db.ts';
+import { goPage } from './go.ts';
+import { verifySlackSignature } from './slack.ts';
+import type { HookPayload, Workflow } from './workflow.ts';
+
+/** Hook app: bound to 127.0.0.1 and never tunneled. Only Claude Code hooks call it. */
+export function hookApp(workflow: Workflow) {
+  const app = new Hono();
+  app.post('/hooks', async (c) => {
+    let p: HookPayload;
+    try {
+      p = await c.req.json<HookPayload>();
+    } catch {
+      return c.json({ error: 'bad json' }, 400);
+    }
+    if (!p?.session_id || !p.hook_event_name || !p.cwd) return c.json({ error: 'missing fields' }, 400);
+
+    if (p.hook_event_name === 'PermissionRequest') {
+      return c.json(await workflow.handlePermissionRequest(p, c.req.raw.signal));
+    }
+    // Answer at once so Claude never waits on us; do the work afterwards.
+    void workflow.handleEvent(p).catch((err) => console.error('[vcf] hook event failed:', err));
+    return c.body(null, 204);
+  });
+  return app;
+}
+
+const mime: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+/** Public app: the tunnel points here. */
+export function publicApp(store: Store, workflow: Workflow) {
+  const app = new Hono();
+
+  app.get('/healthz', (c) => c.text('ok'));
+
+  app.get('/go', (c) => {
+    const origin = new URL(config.publicBaseUrl).origin;
+    c.header('Cache-Control', 'no-store');
+    c.header('Referrer-Policy', 'no-referrer');
+    return c.html(goPage(c.req.header('user-agent') ?? '', origin, c.req.query('to') ?? null));
+  });
+
+  // Slack interactivity (buttons). Must bypass Cloudflare Access; Slack's signature is the auth.
+  app.post('/slack/actions', async (c) => {
+    const raw = await c.req.text();
+    if (!verifySlackSignature(raw, c.req.header('x-slack-request-timestamp'), c.req.header('x-slack-signature'))) {
+      return c.text('bad signature', 401);
+    }
+    const payload = JSON.parse(new URLSearchParams(raw).get('payload') || '{}') as {
+      type?: string;
+      user?: { id?: string; name?: string };
+      actions?: { action_id: string; value?: string }[];
+    };
+    for (const a of payload.actions ?? []) {
+      if ((a.action_id === 'approval_allow' || a.action_id === 'approval_deny') && a.value) {
+        // Ack within Slack's 3 s limit; the decision updates the message itself.
+        void workflow.decide(a.value, a.action_id === 'approval_allow' ? 'allowed' : 'denied', 'Slack');
+      }
+    }
+    return c.body(null, 200);
+  });
+
+  // ---- JSON API for the web app (behind Cloudflare Access) ----
+  const withColor = <T extends { color: number }>(row: T) => ({ ...row, colorInfo: colorFor(row.color) });
+
+  app.get('/api/palette', (c) => c.json(palette));
+
+  app.get('/api/sessions', (c) =>
+    c.json(
+      store.listSessions().map((s) => ({ ...withColor(s), pendingApprovals: store.pendingApprovals(s.id).length })),
+    ),
+  );
+
+  app.get('/api/sessions/:id', (c) => {
+    const s = store.getSession(c.req.param('id'));
+    if (!s) return c.json({ error: 'not found' }, 404);
+    return c.json({ session: withColor(s), events: store.recentEvents(s.id), approvals: store.pendingApprovals(s.id) });
+  });
+
+  app.get('/api/approvals', (c) => c.json(store.pendingApprovals()));
+
+  app.get('/api/approvals/:id', (c) => {
+    const a = store.getApproval(c.req.param('id'));
+    if (!a) return c.json({ error: 'not found' }, 404);
+    const s = store.getSession(a.session_id);
+    return c.json({ approval: a, session: s ? withColor(s) : null });
+  });
+
+  app.post('/api/approvals/:id', async (c) => {
+    const body = await c.req.json<{ decision?: string }>().catch(() => ({}) as { decision?: string });
+    if (body.decision !== 'allow' && body.decision !== 'deny') return c.json({ error: 'decision must be allow or deny' }, 400);
+    const ok = await workflow.decide(c.req.param('id'), body.decision === 'allow' ? 'allowed' : 'denied', 'web app');
+    return ok ? c.json({ ok: true }) : c.json({ error: 'already decided' }, 409);
+  });
+
+  // ---- Static web app, with SPA fallback ----
+  app.get('*', async (c) => {
+    const urlPath = decodeURIComponent(new URL(c.req.url).pathname);
+    const root = normalize(config.webDist + sep);
+    let file = normalize(join(root, urlPath));
+    if (!file.startsWith(root)) return c.text('not found', 404);
+    if (!extname(file)) file = join(root, 'index.html');
+    try {
+      const data = await readFile(file);
+      const type = mime[extname(file)] ?? 'application/octet-stream';
+      return c.body(data, 200, {
+        'Content-Type': type,
+        'Cache-Control': file.includes(`${sep}assets${sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache',
+      });
+    } catch {
+      if (extname(urlPath)) return c.text('not found', 404);
+      return c.text('Web app not built. Run: npm run build', 503);
+    }
+  });
+
+  return app;
+}
