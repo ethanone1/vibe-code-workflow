@@ -29,11 +29,19 @@ Desktop ────────────────────────
 - **Web app**: a "Waiting on you" list, workflow pages with an activity log, and approval pages.
 - **Fail-open**: if the daemon is down, the hook exits silently and Claude behaves normally.
 
-- **GitHub webhook** (no alerts yet): one GitHub App sends PR, review, check and status events
-  for your repos to `/github/webhook`. The daemon stores PRs and their CI results. `/api/prs`
-  lists open PRs with a CI verdict.
+- **PR ready**: one GitHub App sends PR and CI events for your repos. When an open, non-draft PR's
+  latest commit has passed every check run and commit status, you get one Slack alert. It goes in
+  the thread of the Claude session on that branch, in its color, or on its own (🔀) if there is
+  none. Nothing is sent while CI runs.
+  - A new push edits that message to "⏳ CI running" and alerts again once CI passes.
+  - Failing CI edits it to ❌ with the failing checks. A PR that fails before it ever passed
+    stays quiet.
+  - Merging or closing edits it to "Merged" / "Closed".
+  - Only your PRs: set `VCF_GITHUB_AUTHORS` to your GitHub login. PRs on a Claude session's
+    branch always alert.
+  - A commit with no checks at all counts as passed after `VCF_NO_CI_WAIT_SECONDS` (default 180).
 
-Not built yet: GitHub alerts (CI passed), the PR page, merge, Linear (status alerts, "needs attention"
+Not built yet: the PR page in the web app, merging from Slack, Linear (status alerts, "needs attention"
 rules), chatting from the web app, linking PRs and cards to workflows. See the Linear team
 **Vibe Code Flow (VCF)**.
 

@@ -48,6 +48,13 @@ export interface PrRow {
   session_id: string | null;
   slack_ts: string | null;
   alerted_sha: string | null;
+  additions: number | null;
+  deletions: number | null;
+  changed_files: number | null;
+  /** When we first saw the current head_sha (for the no-CI wait). */
+  head_seen_at: string | null;
+  /** What the PR's Slack message shows now, as `state:sha`, so it is only edited on change. */
+  alert_state: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -141,6 +148,12 @@ export function openDb(path: string) {
       at TEXT NOT NULL
     );
   `);
+  // Columns added after the first release of a table.
+  const addColumns = (table: string, cols: Record<string, string>) => {
+    const have = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
+    for (const [name, type] of Object.entries(cols)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  };
+  addColumns('prs', { additions: 'INTEGER', deletions: 'INTEGER', changed_files: 'INTEGER', head_seen_at: 'TEXT', alert_state: 'TEXT' });
   return db;
 }
 
@@ -218,16 +231,26 @@ export function makeStore(db: Db) {
       return r.changes === 1;
     },
     /** Inserts or refreshes a PR from GitHub. Keeps our own columns (session_id, slack_ts, alerted_sha). */
-    upsertPr(p: Omit<PrRow, 'session_id' | 'slack_ts' | 'alerted_sha' | 'created_at' | 'updated_at'>) {
+    upsertPr(
+      p: Omit<PrRow, 'session_id' | 'slack_ts' | 'alerted_sha' | 'head_seen_at' | 'alert_state' | 'created_at' | 'updated_at'>,
+    ) {
       const t = now();
       db.prepare(
-        `INSERT INTO prs (repo, number, title, head_ref, head_sha, base_ref, author, state, draft, merged, url, installation_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO prs (repo, number, title, head_ref, head_sha, base_ref, author, state, draft, merged, url, installation_id,
+                          additions, deletions, changed_files, head_seen_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (repo, number) DO UPDATE SET
-           title = excluded.title, head_ref = excluded.head_ref, head_sha = excluded.head_sha, base_ref = excluded.base_ref,
+           title = excluded.title, head_ref = excluded.head_ref, base_ref = excluded.base_ref,
+           head_seen_at = CASE WHEN prs.head_sha = excluded.head_sha THEN COALESCE(prs.head_seen_at, excluded.head_seen_at) ELSE excluded.head_seen_at END,
+           head_sha = excluded.head_sha,
            author = excluded.author, state = excluded.state, draft = excluded.draft, merged = excluded.merged, url = excluded.url,
-           installation_id = COALESCE(excluded.installation_id, prs.installation_id), updated_at = excluded.updated_at`,
-      ).run(p.repo, p.number, p.title, p.head_ref, p.head_sha, p.base_ref, p.author, p.state, p.draft, p.merged, p.url, p.installation_id, t, t);
+           installation_id = COALESCE(excluded.installation_id, prs.installation_id),
+           additions = COALESCE(excluded.additions, prs.additions), deletions = COALESCE(excluded.deletions, prs.deletions),
+           changed_files = COALESCE(excluded.changed_files, prs.changed_files), updated_at = excluded.updated_at`,
+      ).run(
+        p.repo, p.number, p.title, p.head_ref, p.head_sha, p.base_ref, p.author, p.state, p.draft, p.merged, p.url, p.installation_id,
+        p.additions, p.deletions, p.changed_files, t, t, t,
+      );
     },
     touchPr(repo: string, number: number) {
       db.prepare('UPDATE prs SET updated_at = ? WHERE repo = ? AND number = ?').run(now(), repo, number);
@@ -245,7 +268,7 @@ export function makeStore(db: Db) {
           : db.prepare('SELECT * FROM prs ORDER BY updated_at DESC LIMIT 200').all()
       ) as unknown as PrRow[];
     },
-    updatePr(repo: string, number: number, patch: Partial<Pick<PrRow, 'session_id' | 'slack_ts' | 'alerted_sha'>>) {
+    updatePr(repo: string, number: number, patch: Partial<Pick<PrRow, 'session_id' | 'slack_ts' | 'alerted_sha' | 'alert_state'>>) {
       const keys = Object.keys(patch) as (keyof typeof patch)[];
       if (!keys.length) return;
       const sets = keys.map((k) => `${k} = ?`).concat('updated_at = ?');
@@ -257,6 +280,20 @@ export function makeStore(db: Db) {
          ON CONFLICT (repo, head_sha, kind, name) DO UPDATE SET
            status = excluded.status, conclusion = excluded.conclusion, url = COALESCE(excluded.url, checks.url), updated_at = excluded.updated_at`,
       ).run(c.repo, c.head_sha, c.kind, c.name, c.status, c.conclusion, c.url, now());
+    },
+    /** Replaces what we know about a commit's checks with a fresh list from the API. */
+    replaceChecks(repo: string, sha: string, checks: Omit<CheckRow, 'repo' | 'head_sha' | 'updated_at'>[]) {
+      db.prepare("DELETE FROM checks WHERE repo = ? AND head_sha = ? AND kind != 'suite'").run(repo, sha);
+      const ins = db.prepare(
+        `INSERT OR REPLACE INTO checks (repo, head_sha, kind, name, status, conclusion, url, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const c of checks) ins.run(repo, sha, c.kind, c.name, c.status, c.conclusion, c.url, now());
+    },
+    /** The most recent Claude session on this repo and branch (case-insensitive repo match). */
+    sessionForBranch(repo: string, branch: string) {
+      return db
+        .prepare('SELECT * FROM sessions WHERE lower(repo) = lower(?) AND branch = ? ORDER BY updated_at DESC LIMIT 1')
+        .get(repo, branch) as SessionRow | undefined;
     },
     checksFor(repo: string, sha: string) {
       return db.prepare('SELECT * FROM checks WHERE repo = ? AND head_sha = ? ORDER BY kind, name').all(repo, sha) as unknown as CheckRow[];

@@ -322,7 +322,11 @@ export function createWorkflow(store: Store, opts: { holdSeconds: number }) {
     });
   }
 
-  return { handleEvent, handlePermissionRequest, decide };
+  /** Post into a workflow's thread from outside (PR alerts). Serialized with the session's hooks. */
+  const postInSession = (s: SessionRow, msg: Omit<slack.SlackMessage, 'color' | 'threadTs' | 'broadcast'>) =>
+    serial(s.id, () => alert(store.getSession(s.id) ?? s, msg));
+
+  return { handleEvent, handlePermissionRequest, decide, postInSession };
 }
 
 export type Workflow = ReturnType<typeof createWorkflow>;

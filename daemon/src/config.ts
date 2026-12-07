@@ -22,6 +22,11 @@ export const config = {
   slackSigningSecret: env.SLACK_SIGNING_SECRET || '',
   slackChannel: env.SLACK_CHANNEL || '',
   // Hooks are installed with a 600 s timeout; keep the hold well under it.
+  // A PR whose commit has no checks at all after this long counts as "CI passed".
+  // Whose PRs alert (GitHub logins, comma-separated). PRs on a Claude session's branch always do.
+  // Blank = every PR the app can see.
+  githubAuthors: (env.VCF_GITHUB_AUTHORS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  noCiWaitSeconds: int(env.VCF_NO_CI_WAIT_SECONDS, 180),
   approvalHoldSeconds: Math.min(int(env.VCF_APPROVAL_HOLD_SECONDS, 120), 540),
   dataDir,
   dbPath: join(dataDir, 'vcf.db'),

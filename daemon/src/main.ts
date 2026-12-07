@@ -2,17 +2,29 @@ import { serve } from '@hono/node-server';
 import { config, slackEnabled } from './config.ts';
 import { githubApi, githubCreds } from './github.ts';
 import { makeStore, openDb } from './db.ts';
+import { createPrAlerts, fetchChecksFromGithub } from './prs.ts';
 import { hookApp, publicApp } from './server.ts';
+import * as slack from './slack.ts';
 import { createWorkflow } from './workflow.ts';
 
 const store = makeStore(openDb(config.dbPath));
 const workflow = createWorkflow(store, { holdSeconds: config.approvalHoldSeconds });
+const prAlerts = createPrAlerts({
+  store,
+  postInSession: workflow.postInSession,
+  post: slack.post,
+  update: slack.update,
+  fetchChecks: fetchChecksFromGithub,
+  noCiWaitSeconds: config.noCiWaitSeconds,
+  debounceMs: 5000,
+  authors: config.githubAuthors,
+});
 
 // Both listen on loopback only. cloudflared connects to the public port locally.
 serve({ fetch: hookApp(workflow).fetch, port: config.hookPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] hooks   http://127.0.0.1:${i.port}/hooks (local only)`),
 );
-serve({ fetch: publicApp(store, workflow).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
+serve({ fetch: publicApp(store, workflow, prAlerts).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] public  http://127.0.0.1:${i.port}  ->  ${config.publicBaseUrl}`),
 );
 
@@ -24,6 +36,7 @@ const gh = githubCreds();
 if (!gh) {
   console.log(`[vcf] github  not set up (open ${config.publicBaseUrl}/github/setup)`);
 } else {
+  prAlerts.resumeAll();
   githubApi<{ slug: string }>('/app', { as: 'app' }).then(
     (a) => console.log(`[vcf] github  app ${a.slug} (ID ${gh.appId}), webhook at ${config.publicBaseUrl}/github/webhook`),
     (err) => console.error(`[vcf] github  app ${gh.appId} could not authenticate:`, err instanceof Error ? err.message : err),

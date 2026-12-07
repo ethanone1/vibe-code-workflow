@@ -232,6 +232,9 @@ interface PullRequest {
   head: { ref: string; sha: string };
   base: { ref: string };
   user?: { login: string };
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
 }
 export interface GithubPayload {
   action?: string;
@@ -270,6 +273,9 @@ export function applyGithubEvent(store: Store, event: string, p: GithubPayload):
         merged: pr.merged || pr.merged_at ? 1 : 0,
         url: pr.html_url,
         installation_id: inst,
+        additions: pr.additions ?? null,
+        deletions: pr.deletions ?? null,
+        changed_files: pr.changed_files ?? null,
       });
       return `pull_request ${p.action} ${repo}#${pr.number}`;
     }

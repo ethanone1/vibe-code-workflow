@@ -18,6 +18,7 @@ import {
   type GithubPayload,
 } from './github.ts';
 import { verifySlackSignature } from './slack.ts';
+import type { PrAlerts } from './prs.ts';
 import type { HookPayload, Workflow } from './workflow.ts';
 
 /** Hook app: bound to 127.0.0.1 and never tunneled. Only Claude Code hooks call it. */
@@ -55,7 +56,7 @@ const mime: Record<string, string> = {
 };
 
 /** Public app: the tunnel points here. */
-export function publicApp(store: Store, workflow: Workflow) {
+export function publicApp(store: Store, workflow: Workflow, prAlerts?: PrAlerts) {
   const app = new Hono();
 
   app.get('/healthz', (c) => c.text('ok'));
@@ -106,6 +107,7 @@ export function publicApp(store: Store, workflow: Workflow) {
     setImmediate(() => {
       try {
         console.log(`[vcf] github ${applyGithubEvent(store, event, payload)}`);
+        prAlerts?.onGithubEvent(event, payload);
       } catch (err) {
         console.error('[vcf] github event failed:', err);
       }
