@@ -224,3 +224,40 @@ test('POST /api/prs/:owner/:name/:number/merge returns the result or the reason'
   assert.deepEqual(await no.json(), { error: 'refused me/repo#5 via web app' });
   assert.equal((await merge({})).status, 400);
 });
+
+test('GET /api/cards/:identifier has the card, its PRs (by name or Linear branch) and whose it is', async () => {
+  const { store, app } = freshApp();
+  store.setMeta('linear_viewer_id', 'u-me');
+  store.replaceLinearStates('t1', 'VCF', [
+    { id: 's-ready', name: 'Ready', type: 'unstarted', position: 1 },
+    { id: 's-prog', name: 'In Progress', type: 'started', position: 2 },
+  ]);
+  const card = (identifier: string, assignee: string | null, branch: string | null) =>
+    store.upsertCard({
+      id: `c-${identifier}`, identifier, team_id: 't1', team_key: 'VCF', title: `Card ${identifier}`, description: 'Line 1\nLine 2',
+      url: `https://linear.app/x/issue/${identifier}`, state_id: 's-prog', state_name: 'In Progress', state_type: 'started',
+      assignee_id: assignee, assignee_name: assignee, labels: '["bug"]', branch_name: branch, priority: 2,
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    });
+  card('VCF-12', 'u-me', 'me/vcf-12-cards');
+  card('VCF-1', 'u-pat', null);
+  const pr = (number: number, title: string, head_ref: string) =>
+    store.upsertPr({ repo: 'me/repo', number, title, head_ref, head_sha: 'abc', base_ref: 'main', author: 'me', state: 'open', draft: 0, merged: 0, url: 'u', installation_id: 1, additions: 1, deletions: 1, changed_files: 1 });
+  pr(1, 'VCF-12: card page', 'feature');
+  pr(2, 'Unrelated', 'me/vcf-12-cards');
+  pr(3, 'VCF-120 is another card', 'x');
+
+  const j = (await (await app.request('/api/cards/vcf-12')).json()) as {
+    card: { identifier: string; mine: boolean; state_position: number; labels: string[]; attention: unknown[] };
+    prs: { number: number }[];
+  };
+  assert.equal(j.card.identifier, 'VCF-12');
+  assert.equal(j.card.mine, true);
+  assert.equal(j.card.state_position, 2);
+  assert.deepEqual(j.card.labels, ['bug']);
+  assert.deepEqual(j.prs.map((p) => p.number).sort(), [1, 2]);
+
+  const list = (await (await app.request('/api/cards')).json()) as { identifier: string; mine: boolean }[];
+  assert.deepEqual(Object.fromEntries(list.map((c) => [c.identifier, c.mine])), { 'VCF-12': true, 'VCF-1': false });
+  assert.equal((await app.request('/api/cards/VCF-999')).status, 404);
+});

@@ -625,6 +625,13 @@ export function makeStore(db: Db) {
     allOpenAttention() {
       return db.prepare('SELECT * FROM card_attention WHERE resolved_at IS NULL ORDER BY id').all() as unknown as AttentionRow[];
     },
+    /** PRs whose title or branch contain `needle` (lower-case); callers check word boundaries. */
+    prsNaming(needle: string) {
+      const like = `%${needle.toLowerCase()}%`;
+      return db
+        .prepare('SELECT * FROM prs WHERE lower(title) LIKE ?1 OR lower(head_ref) LIKE ?1 ORDER BY updated_at DESC LIMIT 20')
+        .all(like) as unknown as PrRow[];
+    },
     replaceLinearStates(teamId: string, teamKey: string, states: { id: string; name: string; type: string; position: number }[]) {
       db.prepare('DELETE FROM linear_states WHERE team_id = ?').run(teamId);
       const ins = db.prepare('INSERT OR REPLACE INTO linear_states (id, team_id, team_key, name, type, position) VALUES (?, ?, ?, ?, ?, ?)');

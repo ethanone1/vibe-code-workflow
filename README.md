@@ -26,8 +26,14 @@ Desktop ────────────────────────
 - **Turn done**: a Slack message with Claude's last reply. It collapses to "✓ you replied" once
   you send the next prompt, so the channel shows only what's still open.
 - **Needs input** (questions and dialogs): an alert with a link.
-- **Web app**: a "Waiting on you" list, open PRs ("CI passed" first, grouped by workflow),
-  workflow pages with their PRs and an activity log, and approval pages.
+- **Web app**: a "Waiting on you" list (approvals, waiting sessions, cards that need you), open PRs
+  ("CI passed" first, grouped by workflow), your Linear cards by status (furthest along first,
+  grouped by workflow color; teammates' cards folded away), workflow pages with their PRs, cards
+  and an activity log, and approval pages.
+- **Card page** (`/cards/<ID>`): status, team, assignee, priority, labels, the description,
+  linked PRs (they name the card, or use its Linear branch), comments and history, with a big
+  **Open in Linear** button for anything the app can't do (status, assigning, commenting). It
+  re-reads the card from Linear if our copy is more than 30 s old. Slack card alerts open here.
 - **PR page** (`/prs/<owner>/<repo>/<number>`): description, checks with links to their logs,
   reviews and comments, and every changed file with its diff. Line comments sit on their file.
   Diffs wrap by default (turn off **Wrap lines** to scroll sideways), and files over 300 lines
@@ -95,7 +101,7 @@ Desktop ────────────────────────
   why. Cards that need you show under **Waiting on you** in the web app. Which statuses count as
   being worked on: `VCF_LINEAR_WORKING_STATES` (default `In Progress`, per-team like above).
 
-Not built yet: leaving review comments, a full card page, chatting from the web app. See the Linear team
+Not built yet: leaving review comments, changing cards from the app, chatting from the web app. See the Linear team
 **Vibe Code Flow (VCF)**.
 
 ## Setup

@@ -22,6 +22,7 @@ interface Pr {
 interface Card {
   id: string; identifier: string; title: string; url: string; state_name: string; state_type: string;
   labels: string[]; assignee_name: string | null; link_manual: number; updated_at: string;
+  team_key: string; description: string | null; priority: number | null; state_position: number | null; mine: boolean;
   session: { id: string; title: string | null; cwd: string; colorInfo: ColorInfo } | null;
   attention: { reason: 'mention' | 'label' | 'stale' | 'claude'; detail: string | null; since: string }[];
 }
@@ -162,6 +163,23 @@ function cardCard(c: Card, sessions: Session[]) {
   </div>`;
 }
 
+/** Cards grouped by status, furthest along first (In Review, In Progress, Ready, Backlog). */
+function cardsByStatus(list: Card[], sessions: Session[]) {
+  const groups = new Map<string, { pos: number; cards: Card[] }>();
+  for (const c of list) {
+    const key = `${c.team_key}:${c.state_name}`;
+    const g = groups.get(key) ?? { pos: c.state_position ?? -1, cards: [] };
+    g.cards.push(c);
+    groups.set(key, g);
+  }
+  const teams = new Set(list.map((c) => c.team_key)).size;
+  return [...groups.entries()]
+    .sort((a, b) => b[1].pos - a[1].pos || a[0].localeCompare(b[0]))
+    .map(([key, g]) => `<h3>${h(teams > 1 ? key.replace(':', ' · ') : key.split(':').slice(1).join(':'))} <span class="muted small">${g.cards.length}</span></h3>
+      ${cardOrder(g.cards).map((c) => cardCard(c, sessions)).join('')}`)
+    .join('');
+}
+
 /** Cards of the same workflow sit together (unattached last), newest first. */
 const cardOrder = (list: Card[]) =>
   [...list].sort((a, b) => (a.session?.id ?? '~').localeCompare(b.session?.id ?? '~') || b.updated_at.localeCompare(a.updated_at));
@@ -175,7 +193,8 @@ async function home() {
   const others = sessions.filter((s) => s.status === 'working' || s.status === 'needs_approval');
   const ended = sessions.filter((s) => s.status === 'ended').slice(0, 10);
   const needMe = cardOrder(cards.filter((c) => c.attention.length));
-  const otherCards = cardOrder(cards.filter((c) => !c.attention.length));
+  const myCards = cards.filter((c) => !c.attention.length && c.mine);
+  const theirCards = cards.filter((c) => !c.attention.length && !c.mine);
   const nothing = !approvals.length && !waiting.length && !needMe.length;
   return `
     <h2>Waiting on you</h2>
@@ -184,7 +203,8 @@ async function home() {
     ${waiting.map(sessionCard).join('')}
     ${needMe.map((c) => cardCard(c, sessions)).join('')}
     ${prSections(prs, sessions)}
-    ${otherCards.length ? `<h2>Linear cards</h2>${otherCards.map((c) => cardCard(c, sessions)).join('')}` : ''}
+    ${myCards.length ? `<h2>My cards</h2>${cardsByStatus(myCards, sessions)}` : ''}
+    ${theirCards.length ? `<details class="more"><summary>Teammates' cards (${theirCards.length})</summary>${cardsByStatus(theirCards, sessions)}</details>` : ''}
     ${others.length ? `<h2>Working</h2>${others.map(sessionCard).join('')}` : ''}
     ${ended.length ? `<h2>Recently ended</h2>${ended.map(sessionCard).join('')}` : ''}
     ${!sessions.length ? '<p class="muted">No Claude sessions seen yet. Install the hooks and start a session.</p>' : ''}`;
@@ -302,22 +322,40 @@ interface CardComment { user_name: string | null; body: string; created_at: stri
 const eventText = (e: CardEvent) =>
   e.kind === 'state' ? `${e.from_state ?? '—'} → ${e.to_state}` : e.kind === 'label_added' ? `+ ${e.to_state}` : `− ${e.to_state}`;
 
-/** A card's page. Basic for now: status, workflow, history and comments. */
+const priorityName = ['', 'Urgent', 'High', 'Medium', 'Low'];
+
+/** A card's page: status, people, description, linked workflow and PRs, comments and history. */
 async function cardPage(identifier: string) {
-  const [{ card: c, events, comments }, sessions] = await Promise.all([
-    api<{ card: Card; events: CardEvent[]; comments: CardComment[] }>(`/api/cards/${encodeURIComponent(identifier)}`),
+  const [{ card: c, events, comments, prs }, sessions] = await Promise.all([
+    api<{ card: Card; events: CardEvent[]; comments: CardComment[]; prs: Pr[] }>(`/api/cards/${encodeURIComponent(identifier)}`),
     api<Session[]>('/api/sessions'),
   ]);
   const color = c.session?.colorInfo.hex ?? NEUTRAL;
+  const facts = [
+    h(c.team_key),
+    c.assignee_name ? h(c.assignee_name) : 'Unassigned',
+    c.priority ? `${priorityName[c.priority] ?? ''} priority` : '',
+    `updated ${ago(c.updated_at)}`,
+  ].filter(Boolean).join(' · ');
+  const labels = c.labels.map((l) => `<span class="tag">${h(l)}</span>`).join(' ');
   return `
     <div class="hero" style="--wf:${color}">
-      <h1>${h(c.identifier)} ${h(c.title)}</h1>
-      <div class="row start"><span class="pill ${cardStatus(c)}">${h(c.state_name)}</span><a class="small" href="${h(c.url)}" target="_blank" rel="noopener">Open in Linear ↗</a></div>
+      <div class="muted small">${h(c.identifier)}</div>
+      <h1>${h(c.title)}</h1>
+      <div class="muted small">${facts}</div>
+      ${labels ? `<div>${labels}</div>` : ''}
+      <div class="row start"><span class="pill ${cardStatus(c)}">${h(c.state_name)}</span></div>
+      <div class="actions"><a class="button" href="${h(c.url)}" target="_blank" rel="noopener">Open in Linear ↗</a></div>
     </div>
     ${cardCard(c, sessions).replace('class="card"', 'class="card compact"')}
-    ${comments.length ? `<h2>Comments</h2>${comments.map((m) => `<div class="comment"><div class="small"><strong>${h(m.user_name ?? 'Someone')}</strong> <span class="muted">${ago(m.created_at)}</span></div><div class="body">${h(m.body)}</div></div>`).join('')}` : ''}
+    <h2>Description</h2>
+    <div class="card message" style="--wf:${color}">${h(c.description ?? '') || '<span class="muted">No description.</span>'}</div>
+    ${prs.length ? `<h2>Pull requests</h2>${prs.map((p) => prCard(p, sessions)).join('')}` : ''}
+    <h2>Comments</h2>
+    ${comments.map((m) => `<div class="comment"><div class="small"><strong>${h(m.user_name ?? 'Someone')}</strong> <span class="muted">${ago(m.created_at)}</span></div><div class="body">${h(m.body)}</div></div>`).join('') || '<p class="muted small">No comments.</p>'}
     <h2>History</h2>
-    <ul class="events">${events.map((e) => `<li><span class="muted small">${ago(e.at)}</span> ${h(eventText(e))}${e.actor_name ? ` <span class="muted small">by ${h(e.actor_name)}</span>` : ''}</li>`).join('') || '<li class="muted">Nothing yet.</li>'}</ul>`;
+    <ul class="events">${events.map((e) => `<li><span class="muted small">${ago(e.at)}</span> ${h(eventText(e))}${e.actor_name ? ` <span class="muted small">by ${h(e.actor_name)}</span>` : ''}</li>`).join('') || '<li class="muted">Nothing yet.</li>'}</ul>
+    <p class="muted small">To change status, assign or comment, <a href="${h(c.url)}" target="_blank" rel="noopener">open it in Linear</a>.</p>`;
 }
 
 async function approvalPage(id: string) {

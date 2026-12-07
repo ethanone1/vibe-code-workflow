@@ -4,7 +4,7 @@ import { Hono } from 'hono';
 import { colorFor, palette } from './colors.ts';
 import { config } from './config.ts';
 import type { CardAttention } from './cardAttention.ts';
-import type { CardLinker } from './cardLinks.ts';
+import { names, type CardLinker } from './cardLinks.ts';
 import type { CardRow, PrRow, Store } from './db.ts';
 import { goPage } from './go.ts';
 import {
@@ -222,8 +222,14 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
 
   const cardView = (card: CardRow) => {
     const s = card.session_id ? store.getSession(card.session_id) : undefined;
+    const me = store.getMeta('linear_viewer_id');
+    const state = store.linearStates(card.team_key).find((st) => st.id === card.state_id);
     return {
       ...card,
+      /** Workflow order of the status within its team (Backlog low, In Review high). */
+      state_position: state?.position ?? null,
+      /** Assigned to me, unassigned, or being worked on in one of my Claude workflows. */
+      mine: !card.assignee_id || card.assignee_id === me || Boolean(s),
       labels: JSON.parse(card.labels) as string[],
       session: s ? { id: s.id, title: s.title, cwd: s.cwd, colorInfo: colorFor(s.color) } : null,
       attention: attention?.reasonsFor(card) ?? [],
@@ -275,10 +281,24 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
   // Linear cards (open ones by default), with their workflow's color.
   app.get('/api/cards', (c) => c.json(store.listCards({ open: c.req.query('state') !== 'all' }).map(cardView)));
 
-  app.get('/api/cards/:identifier', (c) => {
-    const card = store.getCardByIdentifier(c.req.param('identifier'));
+  // One card with its comments, history and linked PRs. Re-read from Linear first if our copy is
+  // more than 30 s old (webhooks keep it fresh; this covers a missed one), but never wait long.
+  app.get('/api/cards/:identifier', async (c) => {
+    let card = store.getCardByIdentifier(c.req.param('identifier'));
     if (!card) return c.json({ error: 'not found' }, 404);
-    return c.json({ card: cardView(card), events: store.cardEvents(card.id), comments: store.cardComments(card.id) });
+    if (linear && Date.now() - Date.parse(card.synced_at) > 30_000) {
+      const refresh = linear.sync.refreshIssue(card.id).catch((err) => console.error(`[vcf] card ${card!.identifier} refresh:`, err instanceof Error ? err.message : err));
+      await Promise.race([refresh, new Promise((r) => setTimeout(r, 3000))]);
+      card = store.getCard(card.id);
+      if (!card) return c.json({ error: 'not found' }, 404);
+    }
+    const id = card.identifier;
+    const prs = store
+      .prsNaming(id)
+      .concat(card.branch_name ? store.prsNaming(card.branch_name).filter((p) => p.head_ref.toLowerCase() === card!.branch_name!.toLowerCase()) : [])
+      .filter((p, i, all) => all.findIndex((q) => q.repo === p.repo && q.number === p.number) === i)
+      .filter((p) => names(`${p.title} ${p.head_ref}`, id) || p.head_ref.toLowerCase() === card!.branch_name?.toLowerCase());
+    return c.json({ card: cardView(card), events: store.cardEvents(card.id), comments: store.cardComments(card.id), prs: prs.map(prView) });
   });
 
   // Move a card to another workflow, or detach it (sessionId: null).

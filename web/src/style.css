@@ -77,3 +77,8 @@ button.merge { background: #7c3aed; color: white; flex: none; padding: 0.7rem 2r
 
 .tag { display: inline-block; padding: 0 6px; border-radius: 6px; background: rgba(100, 116, 139, 0.15); font-size: 0.8em; }
 .attn { margin-top: 0.35rem; }
+/* Card page and card lists (VCF-12) */
+a.button { flex: 1; display: block; text-align: center; font-weight: 600; border-radius: 8px; padding: 0.6rem 1.2rem; background: #5e6ad2; color: white; text-decoration: none; }
+h3 { font-size: 0.9rem; margin: 1rem 0 0.4rem; }
+details.more { margin-top: 1.5rem; }
+details.more > summary { cursor: pointer; padding: 0.6rem 0; color: var(--muted); font-size: 0.9rem; }
