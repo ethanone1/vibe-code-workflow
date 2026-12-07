@@ -27,7 +27,13 @@ const sign = (body: string) => 'sha256=' + createHmac('sha256', SECRET).update(b
 
 function freshApp() {
   const store = makeStore(openDb(':memory:'));
-  const app = publicApp(store, createWorkflow(store, { holdSeconds: 1 }));
+  const app = publicApp(store, createWorkflow(store, { holdSeconds: 1 }), {
+    fetchDetail: async (pr) => {
+      if (pr.number === 13) throw new Error('GitHub 404');
+      return { body: 'Why this change', files: [{ filename: 'a.ts', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: '@@ -1 +1,2 @@\n a\n+b' }], filesTruncated: false, reviews: [], reviewComments: [], comments: [], fetchedAt: 'now' };
+    },
+    fetchChecks: async () => [{ kind: 'run' as const, name: 'test', status: 'completed', conclusion: 'success', url: 'https://ci/1' }],
+  });
   return { store, app };
 }
 
@@ -177,4 +183,27 @@ test('PUT /api/prs moves a PR to another workflow or detaches it', async () => {
   assert.equal((await put({ sessionId: 'nope' })).status, 404);
   assert.equal((await put({})).status, 400);
   assert.equal((await app.request('/api/prs/me/repo/99', { method: 'PUT', body: '{"sessionId":null}' })).status, 404);
+});
+
+test('GET /api/prs/:owner/:name/:number returns the PR with files and fresh checks', async () => {
+  const { app } = freshApp();
+  await post(app, 'pull_request', prPayload('aaa'));
+  await settle();
+  const res = await app.request('/api/prs/me/repo/5');
+  assert.equal(res.status, 200);
+  const j = (await res.json()) as { pr: { ci: string; checks: { url: string }[] }; detail: { body: string; files: unknown[] }; error: null };
+  assert.equal(j.detail.body, 'Why this change');
+  assert.equal(j.detail.files.length, 1);
+  assert.equal(j.pr.ci, 'passed');
+  assert.equal(j.pr.checks[0].url, 'https://ci/1');
+  assert.equal((await app.request('/api/prs/me/repo/6')).status, 404);
+});
+
+test('the PR page still loads, with an error, when GitHub cannot be read', async () => {
+  const { app } = freshApp();
+  await post(app, 'pull_request', { ...prPayload('aaa'), pull_request: { ...prPayload('aaa').pull_request, number: 13 } });
+  await settle();
+  const j = (await (await app.request('/api/prs/me/repo/13')).json()) as { detail: null; error: string };
+  assert.equal(j.detail, null);
+  assert.match(j.error, /404/);
 });

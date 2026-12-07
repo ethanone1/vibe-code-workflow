@@ -1,4 +1,5 @@
 import './style.css';
+import { COLLAPSE_LINES, parsePatch } from './diff.ts';
 
 interface ColorInfo { name: string; hex: string; emoji: string }
 interface Session {
@@ -16,6 +17,13 @@ interface Pr {
   draft: number; merged: number; url: string; additions: number | null; deletions: number | null;
   ci: 'none' | 'pending' | 'passed' | 'failed'; updated_at: string;
   session: { id: string; title: string | null; cwd: string; colorInfo: ColorInfo } | null;
+}
+
+interface Check { kind: 'run' | 'suite' | 'status'; name: string; status: string; conclusion: string | null; url: string | null }
+interface Comment { user: string; body: string; created_at: string; url: string; path?: string; line?: number | null; state?: string }
+interface PrFile { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string }
+interface PrDetail {
+  body: string; files: PrFile[]; filesTruncated: boolean; reviews: Comment[]; reviewComments: Comment[]; comments: Comment[];
 }
 
 const app = document.getElementById('app')!;
@@ -93,6 +101,19 @@ const prStatus = (p: Pr) =>
   : p.ci === 'passed' ? ['passed', 'CI passed'] : p.ci === 'failed' ? ['failed', 'CI failed']
   : p.ci === 'pending' ? ['working', 'CI running'] : ['ended', 'No CI'];
 
+const prHref = (p: Pick<Pr, 'repo' | 'number'>) => `/prs/${p.repo.split('/').map(encodeURIComponent).join('/')}/${p.number}`;
+
+/** CI passed first; within each part, PRs of the same workflow sit together, newest first. */
+function prSections(prs: Pr[], sessions: Session[]) {
+  const open = prs.filter((p) => p.state === 'open');
+  const order = (list: Pr[]) =>
+    [...list].sort((a, b) => (a.session?.id ?? '~').localeCompare(b.session?.id ?? '~') || b.updated_at.localeCompare(a.updated_at));
+  const ready = order(open.filter((p) => p.ci === 'passed' && !p.draft));
+  const rest = order(open.filter((p) => !(p.ci === 'passed' && !p.draft)));
+  return `${ready.length ? `<h2>PRs ready for review</h2>${ready.map((p) => prCard(p, sessions)).join('')}` : ''}
+    ${rest.length ? `<h2>Other open PRs</h2>${rest.map((p) => prCard(p, sessions)).join('')}` : ''}`;
+}
+
 /** A PR card with a picker to move it to another workflow or detach it. */
 function prCard(p: Pr, sessions: Session[]) {
   const [cls, label] = prStatus(p);
@@ -103,7 +124,7 @@ function prCard(p: Pr, sessions: Session[]) {
     ...choices.map((s) => `<option value="${h(s.id)}"${s.id === p.session?.id ? ' selected' : ''}>${h(s.colorInfo.emoji)} ${h(name(s))}</option>`),
   ].join('');
   return `<div class="card" style="--wf:${p.session?.colorInfo.hex ?? NEUTRAL}">
-    <div class="row"><strong><a href="${h(p.url)}" target="_blank" rel="noopener">${h(p.title)}</a></strong><span class="pill ${cls}">${label}</span></div>
+    <div class="row"><strong><a href="${prHref(p)}" data-link>${h(p.title)}</a></strong><span class="pill ${cls}">${label}</span></div>
     <div class="muted small">${h(p.repo)}#${p.number} · <code>${h(p.head_ref)}</code> → <code>${h(p.base_ref)}</code>${size} · ${ago(p.updated_at)}</div>
     <label class="small muted pick">Workflow
       <select data-pr="${h(p.repo)}/${p.number}">${options}</select></label>
@@ -124,7 +145,7 @@ async function home() {
     ${nothing ? '<p class="muted">Nothing needs you right now.</p>' : ''}
     ${approvals.map((a) => approvalCard(a, byId.get(a.session_id))).join('')}
     ${waiting.map(sessionCard).join('')}
-    ${prs.length ? `<h2>Open pull requests</h2>${prs.map((p) => prCard(p, sessions)).join('')}` : ''}
+    ${prSections(prs, sessions)}
     ${others.length ? `<h2>Working</h2>${others.map(sessionCard).join('')}` : ''}
     ${ended.length ? `<h2>Recently ended</h2>${ended.map(sessionCard).join('')}` : ''}
     ${!sessions.length ? '<p class="muted">No Claude sessions seen yet. Install the hooks and start a session.</p>' : ''}`;
@@ -153,6 +174,81 @@ async function sessionPage(id: string) {
       .join('')}</ul>`;
 }
 
+const checkIcon = (c: Check) =>
+  c.status !== 'completed' ? '⏳' : c.conclusion === 'success' ? '✅' : ['skipped', 'neutral'].includes(c.conclusion ?? '') ? '⚪' : '❌';
+
+const reviewLabel: Record<string, string> = { APPROVED: '✅ approved', CHANGES_REQUESTED: '✋ requested changes', COMMENTED: 'reviewed', DISMISSED: 'review dismissed' };
+
+function commentBlock(c: Comment, what = 'commented') {
+  return `<div class="comment">
+    <div class="small"><strong>${h(c.user)}</strong> <span class="muted">${h(what)}${c.line ? ` on line ${c.line}` : ''} · <a href="${h(c.url)}" target="_blank" rel="noopener">${ago(c.created_at)}</a></span></div>
+    ${c.body ? `<div class="body">${h(c.body)}</div>` : ''}
+  </div>`;
+}
+
+function fileBlock(f: PrFile, notes: Comment[]) {
+  const lines = f.patch ? parsePatch(f.patch) : [];
+  const open = lines.length > 0 && lines.length <= COLLAPSE_LINES && f.status !== 'removed';
+  const name = f.previous_filename && f.status === 'renamed' ? `${f.previous_filename} → ${f.filename}` : f.filename;
+  const rows = lines
+    .map((l) =>
+      l.kind === 'hunk' || l.kind === 'note'
+        ? `<div class="ln ${l.kind}"><span class="no"></span><span class="tx">${h(l.text)}</span></div>`
+        : `<div class="ln ${l.kind}"><span class="no">${l.newNo ?? l.oldNo ?? ''}</span><span class="tx">${h(l.text) || ' '}</span></div>`,
+    )
+    .join('');
+  return `<details class="file"${open ? ' open' : ''}>
+    <summary><span class="fname">${h(name)}</span> <span class="small"><span class="plus">+${f.additions}</span> <span class="minus">−${f.deletions}</span>${notes.length ? ` · 💬 ${notes.length}` : ''}${f.status === 'added' || f.status === 'removed' ? ` · ${f.status}` : ''}</span></summary>
+    ${notes.map((c) => commentBlock(c)).join('')}
+    ${f.patch ? `<div class="diff">${rows}</div>` : '<p class="muted small">No diff to show (binary file or too large). Open it on GitHub.</p>'}
+  </details>`;
+}
+
+async function prPage(repo: string, number: string) {
+  const [{ pr: p, detail, error }, sessions] = await Promise.all([
+    api<{ pr: Pr & { checks: Check[] }; detail: PrDetail | null; error: string | null }>(`/api/prs/${repo}/${number}`),
+    api<Session[]>('/api/sessions'),
+  ]);
+  const [cls, label] = prStatus(p);
+  const color = p.session?.colorInfo.hex ?? NEUTRAL;
+  const checks = p.checks.filter((c) => c.kind !== 'suite');
+  const wrap = localStorage.getItem('vcf.wrap') !== 'off';
+  const talk = detail
+    ? [
+        ...detail.reviews.map((c) => ({ c, what: reviewLabel[c.state ?? ''] ?? 'reviewed' })),
+        ...detail.comments.map((c) => ({ c, what: 'commented' })),
+      ].sort((a, b) => a.c.created_at.localeCompare(b.c.created_at))
+    : [];
+  const notesFor = (f: PrFile) => (detail?.reviewComments ?? []).filter((c) => c.path === f.filename);
+  return `
+    <div class="hero" style="--wf:${color}">
+      <h1>${h(p.title)}</h1>
+      <div class="muted small">${h(p.repo)}#${p.number} · <code>${h(p.head_ref)}</code> → <code>${h(p.base_ref)}</code>${
+        p.additions != null ? ` · <span class="plus">+${p.additions}</span> <span class="minus">−${p.deletions}</span>` : ''
+      }</div>
+      <div class="row start"><span class="pill ${cls}">${label}</span><a class="small" href="${h(p.url)}" target="_blank" rel="noopener">Open on GitHub ↗</a></div>
+    </div>
+    ${prCard(p, sessions).replace('class="card"', 'class="card compact"')}
+    ${error ? `<p class="error">Couldn't read this PR from GitHub: ${h(error)}</p>` : ''}
+    ${detail ? `<h2>Description</h2><div class="card message" style="--wf:${color}">${h(detail.body) || '<span class="muted">No description.</span>'}</div>` : ''}
+    <h2>Checks</h2>
+    ${
+      checks.length
+        ? `<ul class="checks">${checks
+            .map((c) => `<li>${checkIcon(c)} ${c.url ? `<a href="${h(c.url)}" target="_blank" rel="noopener">${h(c.name)}</a>` : h(c.name)} <span class="muted small">${h(c.conclusion ?? c.status)}</span></li>`)
+            .join('')}</ul>`
+        : '<p class="muted small">No checks on this commit.</p>'
+    }
+    ${talk.length ? `<h2>Reviews and comments</h2>${talk.map((t) => commentBlock(t.c, t.what)).join('')}` : ''}
+    ${
+      detail
+        ? `<div class="row"><h2>Files (${detail.files.length}${detail.filesTruncated ? '+' : ''})</h2>
+            <label class="small muted"><input type="checkbox" id="wrap"${wrap ? ' checked' : ''}> Wrap lines</label></div>
+          <div class="files${wrap ? ' wrap' : ''}">${detail.files.map((f) => fileBlock(f, notesFor(f))).join('')}</div>`
+        : ''
+    }`;
+}
+
 async function approvalPage(id: string) {
   const { approval, session } = await api<{ approval: Approval; session: Session | null }>(`/api/approvals/${encodeURIComponent(id)}`);
   return `${approvalCard(approval, session)}
@@ -166,6 +262,7 @@ async function render() {
     let html: string;
     if ((m = path.match(/^\/sessions\/([^/]+)$/))) html = await sessionPage(decodeURIComponent(m[1]));
     else if ((m = path.match(/^\/approvals\/([^/]+)$/))) html = await approvalPage(decodeURIComponent(m[1]));
+    else if ((m = path.match(/^\/prs\/([^/]+\/[^/]+)\/(\d+)$/))) html = await prPage(m[1], m[2]);
     else html = await home();
     app.innerHTML = html;
     updated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
@@ -195,6 +292,12 @@ document.addEventListener('click', async (e) => {
 });
 
 document.addEventListener('change', async (e) => {
+  const wrapBox = e.target as HTMLInputElement;
+  if (wrapBox.id === 'wrap') {
+    localStorage.setItem('vcf.wrap', wrapBox.checked ? 'on' : 'off');
+    document.querySelector('.files')?.classList.toggle('wrap', wrapBox.checked);
+    return;
+  }
   const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('select[data-pr]');
   if (!sel) return;
   sel.disabled = true;
@@ -207,8 +310,8 @@ document.addEventListener('change', async (e) => {
   render();
 });
 
-// Don't redraw under an open picker.
-const busy = () => document.activeElement instanceof HTMLSelectElement;
+// Don't redraw under an open picker, or on a PR page (it would close the files you opened).
+const busy = () => document.activeElement instanceof HTMLSelectElement || location.pathname.startsWith('/prs/');
 
 window.addEventListener('popstate', render);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && render());

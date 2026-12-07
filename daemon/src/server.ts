@@ -18,7 +18,8 @@ import {
   type GithubPayload,
 } from './github.ts';
 import { verifySlackSignature } from './slack.ts';
-import type { PrAlerts } from './prs.ts';
+import { fetchPrDetail, type PrDetail } from './prDetail.ts';
+import { fetchChecksFromGithub, type PrAlerts } from './prs.ts';
 import type { HookPayload, Workflow } from './workflow.ts';
 
 /** Hook app: bound to 127.0.0.1 and never tunneled. Only Claude Code hooks call it. */
@@ -56,7 +57,15 @@ const mime: Record<string, string> = {
 };
 
 /** Public app: the tunnel points here. */
-export function publicApp(store: Store, workflow: Workflow, prAlerts?: PrAlerts) {
+export interface PublicAppOptions {
+  prAlerts?: PrAlerts;
+  /** Reads a PR's description, files and comments from GitHub (swappable for tests). */
+  fetchDetail?: (pr: PrRow) => Promise<PrDetail>;
+  fetchChecks?: typeof fetchChecksFromGithub;
+}
+
+export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptions = {}) {
+  const { prAlerts, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
   const app = new Hono();
 
   app.get('/healthz', (c) => c.text('ok'));
@@ -163,6 +172,20 @@ export function publicApp(store: Store, workflow: Workflow, prAlerts?: PrAlerts)
   };
 
   app.get('/api/prs', (c) => c.json(store.listPrs(c.req.query('state') === 'all' ? 'all' : 'open').map(prView)));
+
+  // One PR with its description, files (diff), checks and comments, read from GitHub on demand.
+  app.get('/api/prs/:owner/:name/:number', async (c) => {
+    const pr = store.getPr(`${c.req.param('owner')}/${c.req.param('name')}`, Number(c.req.param('number')));
+    if (!pr) return c.json({ error: 'not found' }, 404);
+    const [detail, checks] = await Promise.allSettled([fetchDetail(pr), fetchChecks(pr)]);
+    if (checks.status === 'fulfilled' && checks.value) store.replaceChecks(pr.repo, pr.head_sha, checks.value);
+    if (detail.status === 'rejected') console.error(`[vcf] PR page ${pr.repo}#${pr.number}:`, detail.reason);
+    return c.json({
+      pr: prView(store.getPr(pr.repo, pr.number)!),
+      detail: detail.status === 'fulfilled' ? detail.value : null,
+      error: detail.status === 'rejected' ? String((detail.reason as Error)?.message ?? detail.reason) : null,
+    });
+  });
 
   // Move a PR to another workflow, or detach it (sessionId: null).
   app.put('/api/prs/:owner/:name/:number', async (c) => {

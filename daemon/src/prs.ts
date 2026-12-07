@@ -183,6 +183,9 @@ export function createPrAlerts(deps: PrAlertDeps) {
 
 export type PrAlerts = ReturnType<typeof createPrAlerts>;
 
+/** The PR's page in the web app. */
+export const prPath = (pr: Pick<PrRow, 'repo' | 'number'>) => `/prs/${pr.repo}/${pr.number}`;
+
 export function prMessage(
   pr: PrRow,
   verdict: Verdict | 'superseded',
@@ -197,7 +200,10 @@ export function prMessage(
       ? ` · +${pr.additions} −${pr.deletions}${pr.changed_files != null ? ` in ${pr.changed_files} file${pr.changed_files === 1 ? '' : 's'}` : ''}`
       : '';
   const where = slack.context(`${slack.esc(ref)} · \`${slack.esc(pr.head_ref)}\` → \`${slack.esc(pr.base_ref)}\`${size}`);
-  const open = slack.actions(slack.button('Open PR', { actionId: 'open', url: pr.url }));
+  const open = slack.actions(
+    slack.button('Open PR', { actionId: 'open', url: slack.appLink(prPath(pr)) }),
+    slack.button('GitHub', { actionId: 'open_github', url: pr.url }),
+  );
 
   const relevant = checks.filter((c) => c.kind !== 'suite');
   const done = relevant.filter((c) => c.status === 'completed').length;

@@ -10,7 +10,7 @@
     "build": "npm run build -w web",
     "start": "npm run build && npm run start -w daemon",
     "typecheck": "npm run typecheck -w daemon && npm run typecheck -w web",
-    "test": "npm test -w daemon",
+    "test": "npm test -w daemon && npm test -w web",
     "hooks:project": "node hooks/install.mjs --project",
     "hooks:global": "node hooks/install.mjs --global",
     "hooks:uninstall": "node hooks/install.mjs --uninstall --global",

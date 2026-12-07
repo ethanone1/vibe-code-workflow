@@ -26,8 +26,12 @@ Desktop ────────────────────────
 - **Turn done**: a Slack message with Claude's last reply. It collapses to "✓ you replied" once
   you send the next prompt, so the channel shows only what's still open.
 - **Needs input** (questions and dialogs): an alert with a link.
-- **Web app**: a "Waiting on you" list, open PRs, workflow pages with their PRs and an activity
-  log, and approval pages.
+- **Web app**: a "Waiting on you" list, open PRs ("CI passed" first, grouped by workflow),
+  workflow pages with their PRs and an activity log, and approval pages.
+- **PR page** (`/prs/<owner>/<repo>/<number>`): description, checks with links to their logs,
+  reviews and comments, and every changed file with its diff. Line comments sit on their file.
+  Diffs wrap by default (turn off **Wrap lines** to scroll sideways), and files over 300 lines
+  start collapsed. Slack's **Open PR** button opens this page in Chrome; **GitHub** opens GitHub.
 - **Fail-open**: if the daemon is down, the hook exits silently and Claude behaves normally.
 
 - **PR ready**: one GitHub App sends PR and CI events for your repos. When an open, non-draft PR's
@@ -48,7 +52,7 @@ Desktop ────────────────────────
     branch always alert.
   - A commit with no checks at all counts as passed after `VCF_NO_CI_WAIT_SECONDS` (default 180).
 
-Not built yet: the PR page in the web app, merging from Slack, Linear (status alerts, "needs attention"
+Not built yet: merging from Slack or the web app, leaving review comments, Linear (status alerts, "needs attention"
 rules), chatting from the web app, linking PRs and cards to workflows. See the Linear team
 **Vibe Code Flow (VCF)**.
 

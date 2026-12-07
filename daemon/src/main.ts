@@ -27,7 +27,7 @@ const prAlerts = createPrAlerts({
 serve({ fetch: hookApp(workflow).fetch, port: config.hookPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] hooks   http://127.0.0.1:${i.port}/hooks (local only)`),
 );
-serve({ fetch: publicApp(store, workflow, prAlerts).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
+serve({ fetch: publicApp(store, workflow, { prAlerts }).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] public  http://127.0.0.1:${i.port}  ->  ${config.publicBaseUrl}`),
 );
 

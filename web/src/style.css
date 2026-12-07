@@ -49,3 +49,27 @@ button:disabled { opacity: 0.5; }
 .pill.merged { background: #f3e8ff; color: #6b21a8; }
 .pick { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; }
 .pick select { font: inherit; flex: 1; padding: 0.35rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+.row.start { justify-content: flex-start; align-items: center; gap: 0.75rem; margin-top: 0.4rem; }
+.card.compact { padding: 0.5rem 0.9rem; }
+.card.compact > .row, .card.compact > div.muted { display: none; }
+.card.compact .pick { margin-top: 0; }
+.plus { color: #16a34a; }
+.minus { color: #dc2626; }
+.checks { list-style: none; padding: 0; margin: 0; }
+.checks li { padding: 0.35rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.comment { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 0.5rem 0.75rem; margin: 0.5rem 0; }
+.comment .body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0.25rem; font-size: 0.92rem; }
+.file { background: var(--card); border: 1px solid var(--line); border-radius: 8px; margin: 0.5rem 0; overflow: hidden; }
+.file > summary { padding: 0.6rem 0.75rem; cursor: pointer; overflow-wrap: anywhere; position: sticky; top: 3rem; background: var(--card); }
+.file[open] > summary { border-bottom: 1px solid var(--line); }
+.file .fname { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
+.file .comment { margin: 0.5rem 0.75rem; }
+.diff { font: 0.78rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-x: auto; }
+.ln { display: flex; min-width: max-content; }
+.files.wrap .ln { min-width: 0; }
+.ln .no { flex: none; width: 3.2em; padding-right: 0.5em; text-align: right; color: var(--muted); user-select: none; }
+.ln .tx { white-space: pre; padding-right: 0.75rem; }
+.files.wrap .ln .tx { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln.add { background: rgba(22, 163, 74, 0.14); }
+.ln.del { background: rgba(220, 38, 38, 0.14); }
+.ln.hunk, .ln.note { color: var(--muted); background: rgba(100, 116, 139, 0.12); }
