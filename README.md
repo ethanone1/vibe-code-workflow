@@ -97,6 +97,7 @@ Notification and PermissionRequest. Other settings and hooks are left alone.
    your email. Add **Bypass** policies for these paths, which need no login:
    - `/slack/actions`: Slack can't log in. Requests are verified with Slack's signing secret.
    - `/github/webhook`: GitHub can't log in. Requests are verified with the app's webhook secret.
+   - `/linear/webhook`: Linear can't log in. Requests are verified with the webhook's signing secret.
    - `/go`: Slack's in-app browser isn't logged in. It only redirects to a page on this site.
 5. Set `VCF_PUBLIC_BASE_URL=https://vcf.<your-domain>` in `.env`.
 6. Run cloudflared as a Windows service (`cloudflared service install`) so it starts with Windows.
@@ -138,7 +139,26 @@ Check suite, Status. To create the app by hand instead, set `GITHUB_APP_ID`,
 GitHub's app page → **Advanced** shows recent deliveries and can redeliver them. The daemon drops
 deliveries it has already seen.
 
-### 6. Open links in Chrome, not Slack's browser
+### 6. Linear
+
+The daemon keeps a copy of the open cards in your Linear teams: status, history, labels and
+comments. Later features (status alerts, "needs attention", cards in the web app) build on it.
+
+1. **API key** (needed): Linear → Settings → Account → Security & Access → new personal API key.
+   **Read** access is enough, and you can limit it to the teams you want. Put it in `.env` as
+   `VCF_LINEAR_API_KEY`. Don't paste it anywhere else.
+2. **Teams**: `VCF_LINEAR_TEAMS=VCF,M2C` (team keys). Leave it blank to watch every team you're in.
+3. **Webhook** (optional, needs a Linear admin): Settings → Administration → API → new webhook,
+   URL `https://vcf.<your-domain>/linear/webhook`, for your teams, with **Issues** and
+   **Comments** turned on. Put its signing secret in `.env` as `VCF_LINEAR_WEBHOOK_SECRET`, and add
+   `linear/webhook` to the Access **Bypass** application (step 3).
+4. Restart the daemon. Its log says `linear  signed in as …; watching …`.
+
+Without a webhook the daemon polls Linear every 60 seconds instead. It's the same data, just up to a
+minute late. With a webhook, changes arrive within seconds and a poll every 10 minutes catches
+anything missed. On first start it copies every open card, without alerting.
+
+### 7. Open links in Chrome, not Slack's browser
 
 Every Slack link goes through `/go`, which hands the page to Chrome:
 
@@ -148,7 +168,7 @@ Every Slack link goes through `/go`, which hands the page to Chrome:
 - **Android**: Slack opens Chrome Custom Tabs, which already share Chrome's login. For WebViews,
   `/go` uses an `intent://` link aimed at Chrome.
 
-### 7. Start with Windows
+### 8. Start with Windows
 
 Task Scheduler → Create Task → trigger **At log on** → action `npm` with arguments `start`,
 starting in this folder. Or use `pm2` / `nssm` if you prefer.

@@ -73,6 +73,52 @@ export interface CheckRow {
   updated_at: string;
 }
 
+export interface CardRow {
+  id: string;
+  identifier: string;
+  team_id: string;
+  team_key: string;
+  title: string;
+  description: string | null;
+  url: string;
+  state_id: string;
+  state_name: string;
+  /** Linear's state type: triage, backlog, unstarted, started, completed, canceled. */
+  state_type: string;
+  assignee_id: string | null;
+  assignee_name: string | null;
+  /** JSON array of label names. */
+  labels: string;
+  branch_name: string | null;
+  priority: number | null;
+  session_id: string | null;
+  link_manual: number;
+  slack_ts: string | null;
+  created_at: string;
+  updated_at: string;
+  synced_at: string;
+}
+
+export interface CardEventRow {
+  id: string;
+  card_id: string;
+  kind: string;
+  from_state: string | null;
+  to_state: string | null;
+  actor_id: string | null;
+  actor_name: string | null;
+  at: string;
+}
+
+export interface CardCommentRow {
+  id: string;
+  card_id: string;
+  user_id: string | null;
+  user_name: string | null;
+  body: string;
+  created_at: string;
+}
+
 export function openDb(path: string) {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -152,6 +198,63 @@ export function openDb(path: string) {
       PRIMARY KEY (session_id, repo, branch)
     );
     CREATE INDEX IF NOT EXISTS session_branches_branch ON session_branches(branch, repo);
+    CREATE TABLE IF NOT EXISTS cards (
+      id TEXT PRIMARY KEY,
+      identifier TEXT NOT NULL,
+      team_id TEXT NOT NULL,
+      team_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT,
+      url TEXT NOT NULL,
+      state_id TEXT NOT NULL,
+      state_name TEXT NOT NULL,
+      state_type TEXT NOT NULL,
+      assignee_id TEXT,
+      assignee_name TEXT,
+      labels TEXT NOT NULL DEFAULT '[]',
+      branch_name TEXT,
+      priority INTEGER,
+      session_id TEXT,
+      link_manual INTEGER NOT NULL DEFAULT 0,
+      slack_ts TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      synced_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS cards_identifier ON cards(identifier);
+    -- Status changes and other history, keyed by Linear's history entry id.
+    CREATE TABLE IF NOT EXISTS card_events (
+      id TEXT PRIMARY KEY,
+      card_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      from_state TEXT,
+      to_state TEXT,
+      actor_id TEXT,
+      actor_name TEXT,
+      at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS card_events_card ON card_events(card_id, at);
+    CREATE TABLE IF NOT EXISTS card_comments (
+      id TEXT PRIMARY KEY,
+      card_id TEXT NOT NULL,
+      user_id TEXT,
+      user_name TEXT,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS card_comments_card ON card_comments(card_id, created_at);
+    CREATE TABLE IF NOT EXISTS linear_states (
+      id TEXT PRIMARY KEY,
+      team_id TEXT NOT NULL,
+      team_key TEXT NOT NULL,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      position REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS github_deliveries (
       id TEXT PRIMARY KEY,
       event TEXT NOT NULL,
@@ -348,6 +451,89 @@ export function makeStore(db: Db) {
     setPrSession(repo: string, number: number, sessionId: string | null) {
       const r = db.prepare('UPDATE prs SET session_id = ?, link_manual = 1, updated_at = ? WHERE repo = ? AND number = ?').run(sessionId, now(), repo, number);
       return r.changes === 1;
+    },
+    // ---- Linear ----
+    getMeta(key: string) {
+      return (db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
+    },
+    setMeta(key: string, value: string) {
+      db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, value);
+    },
+    getCard(id: string) {
+      return db.prepare('SELECT * FROM cards WHERE id = ?').get(id) as CardRow | undefined;
+    },
+    getCardByIdentifier(identifier: string) {
+      return db.prepare('SELECT * FROM cards WHERE identifier = ? COLLATE NOCASE').get(identifier) as CardRow | undefined;
+    },
+    /** Inserts or refreshes a card from Linear. Keeps our own columns (session_id, link_manual, slack_ts). */
+    upsertCard(c: Omit<CardRow, 'session_id' | 'link_manual' | 'slack_ts' | 'synced_at'>) {
+      db.prepare(
+        `INSERT INTO cards (id, identifier, team_id, team_key, title, description, url, state_id, state_name, state_type,
+                            assignee_id, assignee_name, labels, branch_name, priority, created_at, updated_at, synced_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET
+           identifier = excluded.identifier, team_id = excluded.team_id, team_key = excluded.team_key, title = excluded.title,
+           description = excluded.description, url = excluded.url, state_id = excluded.state_id, state_name = excluded.state_name,
+           state_type = excluded.state_type, assignee_id = excluded.assignee_id, assignee_name = excluded.assignee_name,
+           labels = excluded.labels, branch_name = excluded.branch_name, priority = excluded.priority,
+           updated_at = excluded.updated_at, synced_at = excluded.synced_at`,
+      ).run(
+        c.id, c.identifier, c.team_id, c.team_key, c.title, c.description, c.url, c.state_id, c.state_name, c.state_type,
+        c.assignee_id, c.assignee_name, c.labels, c.branch_name, c.priority, c.created_at, c.updated_at, now(),
+      );
+    },
+    deleteCard(id: string) {
+      db.prepare('DELETE FROM cards WHERE id = ?').run(id);
+    },
+    /** Returns true if the event is new. */
+    addCardEvent(e: CardEventRow) {
+      const r = db
+        .prepare('INSERT OR IGNORE INTO card_events (id, card_id, kind, from_state, to_state, actor_id, actor_name, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(e.id, e.card_id, e.kind, e.from_state, e.to_state, e.actor_id, e.actor_name, e.at);
+      return r.changes === 1;
+    },
+    cardEvents(cardId: string, limit = 50) {
+      return db.prepare('SELECT * FROM card_events WHERE card_id = ? ORDER BY at DESC LIMIT ?').all(cardId, limit) as unknown as CardEventRow[];
+    },
+    /** Inserts or updates a comment. Returns true if it is new. */
+    upsertCardComment(c: CardCommentRow) {
+      const existed = Boolean(db.prepare('SELECT 1 FROM card_comments WHERE id = ?').get(c.id));
+      db
+        .prepare(
+          `INSERT INTO card_comments (id, card_id, user_id, user_name, body, created_at) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET body = excluded.body, user_name = excluded.user_name`,
+        )
+        .run(c.id, c.card_id, c.user_id, c.user_name, c.body, c.created_at);
+      return !existed;
+    },
+    hasCardComment(id: string) {
+      return Boolean(db.prepare('SELECT 1 FROM card_comments WHERE id = ?').get(id));
+    },
+    deleteCardComment(id: string) {
+      db.prepare('DELETE FROM card_comments WHERE id = ?').run(id);
+    },
+    cardComments(cardId: string) {
+      return db.prepare('SELECT * FROM card_comments WHERE card_id = ? ORDER BY created_at').all(cardId) as unknown as CardCommentRow[];
+    },
+    /** Open cards (not done or canceled), newest first. */
+    listCards(opts: { open?: boolean } = { open: true }) {
+      return db
+        .prepare(
+          `SELECT * FROM cards ${opts.open ? "WHERE state_type NOT IN ('completed', 'canceled')" : ''} ORDER BY updated_at DESC LIMIT 500`,
+        )
+        .all() as unknown as CardRow[];
+    },
+    replaceLinearStates(teamId: string, teamKey: string, states: { id: string; name: string; type: string; position: number }[]) {
+      db.prepare('DELETE FROM linear_states WHERE team_id = ?').run(teamId);
+      const ins = db.prepare('INSERT OR REPLACE INTO linear_states (id, team_id, team_key, name, type, position) VALUES (?, ?, ?, ?, ?, ?)');
+      for (const s of states) ins.run(s.id, teamId, teamKey, s.name, s.type, s.position);
+    },
+    linearStates(teamKey?: string) {
+      return (
+        teamKey
+          ? db.prepare('SELECT * FROM linear_states WHERE team_key = ? ORDER BY position').all(teamKey)
+          : db.prepare('SELECT * FROM linear_states ORDER BY team_key, position').all()
+      ) as { id: string; team_id: string; team_key: string; name: string; type: string; position: number }[];
     },
     checksFor(repo: string, sha: string) {
       return db.prepare('SELECT * FROM checks WHERE repo = ? AND head_sha = ? ORDER BY kind, name').all(repo, sha) as unknown as CheckRow[];

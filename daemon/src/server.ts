@@ -18,6 +18,7 @@ import {
   type GithubPayload,
 } from './github.ts';
 import { fetchPrDetail, type PrDetail } from './prDetail.ts';
+import { handleLinearWebhook, verifyLinearSignature, type LinearSync, type LinearWebhook } from './linear.ts';
 import type { Merger } from './merge.ts';
 import { fetchChecksFromGithub, parseMergeValue, type PrAlerts } from './prs.ts';
 import * as slack from './slack.ts';
@@ -64,10 +65,11 @@ export interface PublicAppOptions {
   fetchDetail?: (pr: PrRow) => Promise<PrDetail>;
   fetchChecks?: typeof fetchChecksFromGithub;
   merger?: Merger;
+  linear?: { sync: LinearSync; webhookSecret: string };
 }
 
 export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptions = {}) {
-  const { prAlerts, merger, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
+  const { prAlerts, merger, linear, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
   const app = new Hono();
 
   app.get('/healthz', (c) => c.text('ok'));
@@ -140,6 +142,25 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
       }
     });
     return c.json({ ok: true }, 202);
+  });
+
+  // Linear webhook. Must bypass Cloudflare Access; the Linear-Signature HMAC is the auth.
+  app.post('/linear/webhook', async (c) => {
+    if (!linear?.webhookSecret) return c.text('Linear webhook not set up', 503);
+    const raw = Buffer.from(await c.req.arrayBuffer());
+    let payload: LinearWebhook;
+    try {
+      payload = JSON.parse(raw.toString('utf8')) as LinearWebhook;
+    } catch {
+      return c.text('bad json', 400);
+    }
+    if (!verifyLinearSignature(raw, c.req.header('linear-signature'), linear.webhookSecret, payload.webhookTimestamp)) {
+      return c.text('bad signature', 401);
+    }
+    const delivery = c.req.header('linear-delivery') ?? '';
+    if (delivery && !store.claimDelivery(`linear:${delivery}`, `linear:${payload.type}`)) return c.json({ ok: true, duplicate: true });
+    console.log(`[vcf] linear  ${handleLinearWebhook(linear.sync, payload)}`);
+    return c.json({ ok: true });
   });
 
   // One-click GitHub App creation (manifest flow). Behind Cloudflare Access.
@@ -228,6 +249,22 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
     if (!before || !store.setPrSession(repo, number, sessionId)) return c.json({ error: 'no such PR' }, 404);
     if (sessionId) store.addEvent(sessionId, 'PullRequest', `${repo}#${number} moved here: ${before.title}`);
     return c.json(prView(store.getPr(repo, number)!));
+  });
+
+  // Linear cards (open ones by default), with their workflow's color.
+  app.get('/api/cards', (c) =>
+    c.json(
+      store.listCards({ open: c.req.query('state') !== 'all' }).map((card) => {
+        const s = card.session_id ? store.getSession(card.session_id) : undefined;
+        return { ...card, labels: JSON.parse(card.labels) as string[], session: s ? { id: s.id, title: s.title, colorInfo: colorFor(s.color) } : null };
+      }),
+    ),
+  );
+
+  app.get('/api/cards/:identifier', (c) => {
+    const card = store.getCardByIdentifier(c.req.param('identifier'));
+    if (!card) return c.json({ error: 'not found' }, 404);
+    return c.json({ card: { ...card, labels: JSON.parse(card.labels) }, events: store.cardEvents(card.id), comments: store.cardComments(card.id) });
   });
 
   app.get('/api/approvals', (c) => c.json(store.pendingApprovals()));
