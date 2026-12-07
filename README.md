@@ -32,6 +32,12 @@ Desktop ────────────────────────
   reviews and comments, and every changed file with its diff. Line comments sit on their file.
   Diffs wrap by default (turn off **Wrap lines** to scroll sideways), and files over 300 lines
   start collapsed. Slack's **Open PR** button opens this page in Chrome; **GitHub** opens GitHub.
+- **Merge** from the "PR ready" Slack alert or the PR page, after a confirmation. It merges only
+  the commit you saw pass CI: a newer push, failing or running CI, a draft or conflicts stop it.
+  It uses squash when the repo allows it, else a merge commit, else rebase, then deletes the
+  branch (unless the repo already auto-deletes branches, or the branch is in a fork). When GitHub
+  refuses (required reviews, branch protection), you see GitHub's reason in Slack or on the page,
+  and nothing is merged. The merge is made by the GitHub App, so GitHub shows it as the app's bot.
 - **Fail-open**: if the daemon is down, the hook exits silently and Claude behaves normally.
 
 - **PR ready**: one GitHub App sends PR and CI events for your repos. When an open, non-draft PR's
@@ -52,7 +58,7 @@ Desktop ────────────────────────
     branch always alert.
   - A commit with no checks at all counts as passed after `VCF_NO_CI_WAIT_SECONDS` (default 180).
 
-Not built yet: merging from Slack or the web app, leaving review comments, Linear (status alerts, "needs attention"
+Not built yet: leaving review comments, Linear (status alerts, "needs attention"
 rules), chatting from the web app, linking PRs and cards to workflows. See the Linear team
 **Vibe Code Flow (VCF)**.
 

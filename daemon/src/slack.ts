@@ -96,13 +96,33 @@ export const section = (mrkdwn: string): Block => ({ type: 'section', text: { ty
 
 export const context = (mrkdwn: string): Block => ({ type: 'context', elements: [{ type: 'mrkdwn', text: truncate(mrkdwn, 2900) }] });
 
-export const button = (text: string, opts: { actionId: string; value?: string; url?: string; style?: 'primary' | 'danger' }): Block => ({
+export const button = (
+  text: string,
+  opts: {
+    actionId: string;
+    value?: string;
+    url?: string;
+    style?: 'primary' | 'danger';
+    /** Slack asks "are you sure?" before sending the action. */
+    confirm?: { title: string; text: string; ok: string };
+  },
+): Block => ({
   type: 'button',
   text: { type: 'plain_text', text, emoji: true },
   action_id: opts.actionId,
   ...(opts.value ? { value: opts.value } : {}),
   ...(opts.url ? { url: opts.url } : {}),
   ...(opts.style ? { style: opts.style } : {}),
+  ...(opts.confirm
+    ? {
+        confirm: {
+          title: { type: 'plain_text', text: opts.confirm.title },
+          text: { type: 'mrkdwn', text: opts.confirm.text },
+          confirm: { type: 'plain_text', text: opts.confirm.ok },
+          deny: { type: 'plain_text', text: 'Cancel' },
+        },
+      }
+    : {}),
 });
 
 export const actions = (...elements: Block[]): Block => ({ type: 'actions', elements });

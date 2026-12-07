@@ -33,6 +33,10 @@ function freshApp() {
       return { body: 'Why this change', files: [{ filename: 'a.ts', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: '@@ -1 +1,2 @@\n a\n+b' }], filesTruncated: false, reviews: [], reviewComments: [], comments: [], fetchedAt: 'now' };
     },
     fetchChecks: async () => [{ kind: 'run' as const, name: 'test', status: 'completed', conclusion: 'success', url: 'https://ci/1' }],
+    merger: {
+      merge: async (repo, number, sha, via) =>
+        sha === 'abcdef1' ? { ok: true, method: 'squash', sha, branchDeleted: true } : { ok: false, reason: `refused ${repo}#${number} via ${via}` },
+    },
   });
   return { store, app };
 }
@@ -206,4 +210,17 @@ test('the PR page still loads, with an error, when GitHub cannot be read', async
   const j = (await (await app.request('/api/prs/me/repo/13')).json()) as { detail: null; error: string };
   assert.equal(j.detail, null);
   assert.match(j.error, /404/);
+});
+
+test('POST /api/prs/:owner/:name/:number/merge returns the result or the reason', async () => {
+  const { app } = freshApp();
+  const merge = (body: unknown) =>
+    app.request('/api/prs/me/repo/5/merge', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+  const ok = await merge({ sha: 'abcdef1' });
+  assert.equal(ok.status, 200);
+  assert.equal(((await ok.json()) as { method: string }).method, 'squash');
+  const no = await merge({ sha: 'bbbbbbb' });
+  assert.equal(no.status, 409);
+  assert.deepEqual(await no.json(), { error: 'refused me/repo#5 via web app' });
+  assert.equal((await merge({})).status, 400);
 });

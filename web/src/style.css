@@ -73,3 +73,4 @@ button:disabled { opacity: 0.5; }
 .ln.add { background: rgba(22, 163, 74, 0.14); }
 .ln.del { background: rgba(220, 38, 38, 0.14); }
 .ln.hunk, .ln.note { color: var(--muted); background: rgba(100, 116, 139, 0.12); }
+button.merge { background: #7c3aed; color: white; flex: none; padding: 0.7rem 2rem; }

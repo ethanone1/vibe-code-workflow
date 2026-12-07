@@ -17,9 +17,10 @@ import {
   verifyGithubSignature,
   type GithubPayload,
 } from './github.ts';
-import { verifySlackSignature } from './slack.ts';
 import { fetchPrDetail, type PrDetail } from './prDetail.ts';
-import { fetchChecksFromGithub, type PrAlerts } from './prs.ts';
+import type { Merger } from './merge.ts';
+import { fetchChecksFromGithub, parseMergeValue, type PrAlerts } from './prs.ts';
+import * as slack from './slack.ts';
 import type { HookPayload, Workflow } from './workflow.ts';
 
 /** Hook app: bound to 127.0.0.1 and never tunneled. Only Claude Code hooks call it. */
@@ -62,10 +63,11 @@ export interface PublicAppOptions {
   /** Reads a PR's description, files and comments from GitHub (swappable for tests). */
   fetchDetail?: (pr: PrRow) => Promise<PrDetail>;
   fetchChecks?: typeof fetchChecksFromGithub;
+  merger?: Merger;
 }
 
 export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptions = {}) {
-  const { prAlerts, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
+  const { prAlerts, merger, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
   const app = new Hono();
 
   app.get('/healthz', (c) => c.text('ok'));
@@ -80,18 +82,34 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
   // Slack interactivity (buttons). Must bypass Cloudflare Access; Slack's signature is the auth.
   app.post('/slack/actions', async (c) => {
     const raw = await c.req.text();
-    if (!verifySlackSignature(raw, c.req.header('x-slack-request-timestamp'), c.req.header('x-slack-signature'))) {
+    if (!slack.verifySlackSignature(raw, c.req.header('x-slack-request-timestamp'), c.req.header('x-slack-signature'))) {
       return c.text('bad signature', 401);
     }
     const payload = JSON.parse(new URLSearchParams(raw).get('payload') || '{}') as {
       type?: string;
       user?: { id?: string; name?: string };
       actions?: { action_id: string; value?: string }[];
+      message?: { ts?: string; thread_ts?: string };
     };
     for (const a of payload.actions ?? []) {
       if ((a.action_id === 'approval_allow' || a.action_id === 'approval_deny') && a.value) {
         // Ack within Slack's 3 s limit; the decision updates the message itself.
         void workflow.decide(a.value, a.action_id === 'approval_allow' ? 'allowed' : 'denied', 'Slack');
+      }
+      if (a.action_id === 'pr_merge' && a.value && merger) {
+        const target = parseMergeValue(a.value);
+        const thread = payload.message?.thread_ts ?? payload.message?.ts;
+        if (!target) continue;
+        // Ack now (Slack allows 3 s); merge, then say how it went. Success also edits the alert to "Merged".
+        void merger.merge(target.repo, target.number, target.sha, 'Slack').then(async (r) => {
+          const text = r.ok
+            ? `🟣 Merged ${target.repo}#${target.number} (${r.method})${r.branchDeleted ? ', branch deleted' : ''}.${r.note ? ` ${r.note}` : ''}`
+            : `⚠️ Couldn't merge ${target.repo}#${target.number}: ${r.reason}`;
+          if (r.ok && !r.note) return; // the alert itself now says "Merged"
+          await slack
+            .post({ text, color: r.ok ? '#A855F7' : '#EAB308', blocks: [slack.section(slack.esc(text))], threadTs: thread ?? null })
+            .catch((err) => console.error('[vcf] merge reply:', err));
+        });
       }
     }
     return c.body(null, 200);
@@ -185,6 +203,15 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
       detail: detail.status === 'fulfilled' ? detail.value : null,
       error: detail.status === 'rejected' ? String((detail.reason as Error)?.message ?? detail.reason) : null,
     });
+  });
+
+  // Merge from the web app. `sha` is the commit you saw pass CI; a newer push makes GitHub refuse.
+  app.post('/api/prs/:owner/:name/:number/merge', async (c) => {
+    if (!merger) return c.json({ error: 'merging is not available' }, 503);
+    const body = await c.req.json<{ sha?: string }>().catch(() => ({}) as { sha?: string });
+    if (!body.sha || !/^[0-9a-f]{7,40}$/i.test(body.sha)) return c.json({ error: 'sha is required' }, 400);
+    const r = await merger.merge(`${c.req.param('owner')}/${c.req.param('name')}`, Number(c.req.param('number')), body.sha, 'web app');
+    return r.ok ? c.json(r) : c.json({ error: r.reason }, 409);
   });
 
   // Move a PR to another workflow, or detach it (sessionId: null).

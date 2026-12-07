@@ -13,7 +13,7 @@ interface Approval {
 }
 
 interface Pr {
-  repo: string; number: number; title: string; head_ref: string; base_ref: string; state: 'open' | 'closed';
+  repo: string; number: number; title: string; head_ref: string; head_sha: string; base_ref: string; state: 'open' | 'closed';
   draft: number; merged: number; url: string; additions: number | null; deletions: number | null;
   ci: 'none' | 'pending' | 'passed' | 'failed'; updated_at: string;
   session: { id: string; title: string | null; cwd: string; colorInfo: ColorInfo } | null;
@@ -227,6 +227,13 @@ async function prPage(repo: string, number: string) {
         p.additions != null ? ` · <span class="plus">+${p.additions}</span> <span class="minus">−${p.deletions}</span>` : ''
       }</div>
       <div class="row start"><span class="pill ${cls}">${label}</span><a class="small" href="${h(p.url)}" target="_blank" rel="noopener">Open on GitHub ↗</a></div>
+      ${
+        p.state === 'open' && !p.draft && (p.ci === 'passed' || p.ci === 'none')
+          ? `<div class="actions"><button class="merge" data-merge="${h(p.repo)}/${p.number}" data-sha="${h(p.head_sha)}"
+               data-title="${h(p.title)}" data-base="${h(p.base_ref)}" data-head="${h(p.head_ref)}">Merge</button></div>
+             <p id="merge-msg" class="small" hidden></p>`
+          : ''
+      }
     </div>
     ${prCard(p, sessions).replace('class="card"', 'class="card compact"')}
     ${error ? `<p class="error">Couldn't read this PR from GitHub: ${h(error)}</p>` : ''}
@@ -282,6 +289,28 @@ document.addEventListener('click', async (e) => {
       alert((err as Error).message);
     }
     return render();
+  }
+  const merge = target.closest<HTMLButtonElement>('button[data-merge]');
+  if (merge) {
+    const d = merge.dataset;
+    if (!confirm(`Merge "${d.title}" into ${d.base} and delete ${d.head}?`)) return;
+    const msg = document.getElementById('merge-msg')!;
+    merge.disabled = true;
+    merge.textContent = 'Merging…';
+    try {
+      const r = await api<{ method: string; note?: string }>(`/api/prs/${d.merge}/merge`, { method: 'POST', body: JSON.stringify({ sha: d.sha }) });
+      msg.className = 'small';
+      msg.textContent = `Merged (${r.method}).${r.note ? ` ${r.note}` : ''}`;
+      msg.hidden = false;
+      setTimeout(render, 1500);
+    } catch (err) {
+      msg.className = 'small error';
+      msg.textContent = `Couldn't merge: ${(err as Error).message}`;
+      msg.hidden = false;
+      merge.disabled = false;
+      merge.textContent = 'Merge';
+    }
+    return;
   }
   const link = target.closest<HTMLAnchorElement>('a[data-link]');
   if (link && !e.metaKey && !e.ctrlKey) {

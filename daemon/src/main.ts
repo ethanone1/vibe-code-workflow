@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { config, slackEnabled } from './config.ts';
 import { githubApi, githubCreds } from './github.ts';
 import { makeStore, openDb } from './db.ts';
+import { createMerger } from './merge.ts';
 import { createPrAlerts, fetchChecksFromGithub } from './prs.ts';
 import { hookApp, publicApp } from './server.ts';
 import * as slack from './slack.ts';
@@ -23,11 +24,18 @@ const prAlerts = createPrAlerts({
   authors: config.githubAuthors,
 });
 
+const merger = createMerger({
+  store,
+  gh: githubApi,
+  fetchChecks: fetchChecksFromGithub,
+  onMerged: (pr) => void prAlerts.evaluate(pr.repo, pr.number),
+});
+
 // Both listen on loopback only. cloudflared connects to the public port locally.
 serve({ fetch: hookApp(workflow).fetch, port: config.hookPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] hooks   http://127.0.0.1:${i.port}/hooks (local only)`),
 );
-serve({ fetch: publicApp(store, workflow, { prAlerts }).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
+serve({ fetch: publicApp(store, workflow, { prAlerts, merger }).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] public  http://127.0.0.1:${i.port}  ->  ${config.publicBaseUrl}`),
 );
 

@@ -183,6 +183,14 @@ export function createPrAlerts(deps: PrAlertDeps) {
 
 export type PrAlerts = ReturnType<typeof createPrAlerts>;
 
+/** What the Slack Merge button carries: the PR and the exact commit that passed CI. */
+export const mergeValue = (pr: Pick<PrRow, 'repo' | 'number' | 'head_sha'>) => `${pr.repo}#${pr.number}@${pr.head_sha}`;
+
+export function parseMergeValue(v: string) {
+  const m = v.match(/^([\w.-]+\/[\w.-]+)#(\d+)@([0-9a-f]{7,40})$/i);
+  return m ? { repo: m[1], number: Number(m[2]), sha: m[3] } : null;
+}
+
 /** The PR's page in the web app. */
 export const prPath = (pr: Pick<PrRow, 'repo' | 'number'>) => `/prs/${pr.repo}/${pr.number}`;
 
@@ -212,9 +220,15 @@ export function prMessage(
   switch (verdict) {
     case 'passed': {
       const ci = opts.noCi ? 'No CI on this commit.' : `✓ ${relevant.length} check${relevant.length === 1 ? '' : 's'} passed`;
+      const merge = slack.button('Merge', {
+        actionId: 'pr_merge',
+        value: mergeValue(pr),
+        style: 'primary',
+        confirm: { title: 'Merge this PR?', text: `Merge *${slack.esc(slack.truncate(pr.title, 200))}* into \`${slack.esc(pr.base_ref)}\` and delete \`${slack.esc(pr.head_ref)}\`?`, ok: 'Merge' },
+      });
       return {
         text: `${tag} PR ready: ${pr.title} (${ref})`,
-        blocks: [slack.section(`✅ *PR ready:* ${title}`), where, slack.context(ci), open],
+        blocks: [slack.section(`✅ *PR ready:* ${title}`), where, slack.context(ci), slack.actions(merge, ...(open.elements as slack.Block[]))],
       };
     }
     case 'failed':
