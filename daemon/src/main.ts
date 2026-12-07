@@ -1,5 +1,6 @@
 import { serve } from '@hono/node-server';
 import { createCardAlerts, parseAlertStates } from './cardAlerts.ts';
+import { createCardAttention } from './cardAttention.ts';
 import { createCardLinker } from './cardLinks.ts';
 import { config, slackEnabled } from './config.ts';
 import { githubApi, githubCreds } from './github.ts';
@@ -19,6 +20,7 @@ const workflow = createWorkflow(store, {
     void cards.onBranchSeen(sessionId, repo, branch).catch(cardFail);
   },
   onPrompt: (sessionId, prompt) => void cards.onPrompt(sessionId, prompt).catch(cardFail),
+  workingCards: (sessionId) => attention.workingCardsFor(sessionId),
 });
 // Linear cards follow the Claude session working on them.
 const cards = createCardLinker({ store, noteInSession: workflow.noteInSession });
@@ -45,6 +47,16 @@ const cardAlerts = createCardAlerts({
   ownMoves: config.linearAlertOwnMoves,
 });
 
+const attention = createCardAttention({
+  store,
+  postInSession: workflow.postInSession,
+  post: slack.post,
+  update: slack.update,
+  working: parseAlertStates(config.linearWorkingStates),
+  needsInputLabel: config.linearNeedsInputLabel,
+  staleHours: config.linearStaleHours,
+});
+
 const linearSync = config.linearApiKey
   ? createLinearSync({
       store,
@@ -55,7 +67,8 @@ const linearSync = config.linearApiKey
         void cards
           .onCardChange(ch.card, ch.quiet)
           .catch(cardFail)
-          .then(() => cardAlerts.onCardChange(ch)),
+          .then(() => cardAlerts.onCardChange(ch))
+          .then(() => attention.onCardChange(ch)),
     })
   : null;
 
@@ -74,6 +87,7 @@ serve({ fetch: publicApp(store, workflow, {
     prAlerts,
     merger,
     cards,
+    attention,
     linear: linearSync ? { sync: linearSync, webhookSecret: config.linearWebhookSecret } : undefined,
   }).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] public  http://127.0.0.1:${i.port}  ->  ${config.publicBaseUrl}`),
@@ -112,6 +126,10 @@ if (!linearSync) {
       await linearSync.poll();
       const linked = await cards.relinkEverything();
       if (linked) console.log(`[vcf] linear  attached ${linked} card(s) to the workflows working on them`);
+      // "No activity" checks, and settling reasons that went away while we weren't looking.
+      const sweep = () => void attention.sweep().catch(fail('attention sweep'));
+      sweep();
+      setInterval(sweep, 10 * 60_000);
       setInterval(() => void linearSync.poll().catch(fail('poll')), pollSeconds * 1000);
     })
     .catch((err) => {

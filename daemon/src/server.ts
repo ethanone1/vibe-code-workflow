@@ -3,6 +3,7 @@ import { extname, join, normalize, sep } from 'node:path';
 import { Hono } from 'hono';
 import { colorFor, palette } from './colors.ts';
 import { config } from './config.ts';
+import type { CardAttention } from './cardAttention.ts';
 import type { CardLinker } from './cardLinks.ts';
 import type { CardRow, PrRow, Store } from './db.ts';
 import { goPage } from './go.ts';
@@ -68,10 +69,11 @@ export interface PublicAppOptions {
   merger?: Merger;
   linear?: { sync: LinearSync; webhookSecret: string };
   cards?: CardLinker;
+  attention?: CardAttention;
 }
 
 export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptions = {}) {
-  const { prAlerts, merger, linear, cards, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
+  const { prAlerts, merger, linear, cards, attention, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
   const app = new Hono();
 
   app.get('/healthz', (c) => c.text('ok'));
@@ -224,6 +226,7 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
       ...card,
       labels: JSON.parse(card.labels) as string[],
       session: s ? { id: s.id, title: s.title, cwd: s.cwd, colorInfo: colorFor(s.color) } : null,
+      attention: attention?.reasonsFor(card) ?? [],
     };
   };
 

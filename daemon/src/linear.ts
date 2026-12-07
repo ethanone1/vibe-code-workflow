@@ -146,11 +146,14 @@ export function createLinearSync(deps: LinearSyncDeps) {
 
   /** Learns who "me" is and which teams to watch, with their statuses. */
   async function init() {
-    const { viewer } = await gql<{ viewer: { id: string; name: string; teams: { nodes: LinearTeam[] } } }>(
-      `query { viewer { id name teams { nodes { ${STATE_FIELDS} } } } }`,
+    const { viewer } = await gql<{ viewer: { id: string; name: string; displayName: string; url: string; teams: { nodes: LinearTeam[] } } }>(
+      `query { viewer { id name displayName url teams { nodes { ${STATE_FIELDS} } } } }`,
     );
     store.setMeta('linear_viewer_id', viewer.id);
     store.setMeta('linear_viewer_name', viewer.name);
+    // For spotting @mentions of me in comments.
+    store.setMeta('linear_viewer_handle', viewer.displayName ?? '');
+    store.setMeta('linear_viewer_url', viewer.url ?? '');
     let teams = viewer.teams.nodes;
     if (deps.teams.length) {
       const wanted = deps.teams.map((k) => k.toUpperCase());

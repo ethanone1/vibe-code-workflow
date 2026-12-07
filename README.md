@@ -80,8 +80,22 @@ Desktop ────────────────────────
   - A card created straight into one of those statuses alerts too. Moves more than 2 hours old
     (caught up after the daemon was off) don't.
 
-Not built yet: leaving review comments, Linear "needs attention" alerts,
-a full card page, chatting from the web app. See the Linear team
+- **In Progress card needs you**: an alert in the card's workflow thread (or on its own) that
+  names the reason, once per occurrence:
+  - 💬 a comment mentions you (`@your-handle`, your profile link). Your own comments don't count.
+    Resolved when you reply on the card.
+  - 🙋 the `needs-input` label is added (`VCF_LINEAR_NEEDS_INPUT_LABEL`). Resolved when it comes off.
+  - 💤 nothing happened for 24 hours (`VCF_LINEAR_STALE_HOURS`): no change, comment, or activity
+    in its workflow or that workflow's PRs. Resolved by any activity; alerts again after the next
+    quiet stretch.
+  - ⏳ the Claude session working on it is waiting on you. That session already alerts ("Turn done",
+    approvals), so there's no extra message: those messages name the card instead.
+
+  Moving the card out of In Progress resolves everything, and resolved alerts are edited to say
+  why. Cards that need you show under **Waiting on you** in the web app. Which statuses count as
+  being worked on: `VCF_LINEAR_WORKING_STATES` (default `In Progress`, per-team like above).
+
+Not built yet: leaving review comments, a full card page, chatting from the web app. See the Linear team
 **Vibe Code Flow (VCF)**.
 
 ## Setup

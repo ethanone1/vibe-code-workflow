@@ -76,3 +76,4 @@ button:disabled { opacity: 0.5; }
 button.merge { background: #7c3aed; color: white; flex: none; padding: 0.7rem 2rem; }
 
 .tag { display: inline-block; padding: 0 6px; border-radius: 6px; background: rgba(100, 116, 139, 0.15); font-size: 0.8em; }
+.attn { margin-top: 0.35rem; }

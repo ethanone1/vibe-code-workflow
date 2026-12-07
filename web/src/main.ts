@@ -23,7 +23,12 @@ interface Card {
   id: string; identifier: string; title: string; url: string; state_name: string; state_type: string;
   labels: string[]; assignee_name: string | null; link_manual: number; updated_at: string;
   session: { id: string; title: string | null; cwd: string; colorInfo: ColorInfo } | null;
+  attention: { reason: 'mention' | 'label' | 'stale' | 'claude'; detail: string | null; since: string }[];
 }
+
+const reasonText: Record<Card['attention'][number]['reason'], string> = {
+  mention: '💬 Mentioned you', label: '🙋 Needs your input', stale: '💤 No activity', claude: '⏳ Claude is waiting',
+};
 
 interface Check { kind: 'run' | 'suite' | 'status'; name: string; status: string; conclusion: string | null; url: string | null }
 interface Comment { user: string; body: string; created_at: string; url: string; path?: string; line?: number | null; state?: string }
@@ -151,6 +156,7 @@ function cardCard(c: Card, sessions: Session[]) {
   return `<div class="card" style="--wf:${c.session?.colorInfo.hex ?? NEUTRAL}">
     <div class="row"><strong><a href="/cards/${encodeURIComponent(c.identifier)}" data-link>${h(c.identifier)} ${h(c.title)}</a></strong><span class="pill ${cardStatus(c)}">${h(c.state_name)}</span></div>
     <div class="muted small">${c.assignee_name ? `${h(c.assignee_name)} · ` : ''}${ago(c.updated_at)}${labels ? ` · ${labels}` : ''}</div>
+    ${c.attention.map((a) => `<div class="small attn"><strong>${reasonText[a.reason]}</strong>${a.detail ? ` <span class="muted">${h(a.detail)}</span>` : ''}</div>`).join('')}
     <label class="small muted pick">Workflow
       <select data-card="${h(c.identifier)}">${workflowOptions(sessions, c.session?.id)}</select></label>
   </div>`;
@@ -168,14 +174,17 @@ async function home() {
   const waiting = sessions.filter((s) => s.status === 'waiting');
   const others = sessions.filter((s) => s.status === 'working' || s.status === 'needs_approval');
   const ended = sessions.filter((s) => s.status === 'ended').slice(0, 10);
-  const nothing = !approvals.length && !waiting.length;
+  const needMe = cardOrder(cards.filter((c) => c.attention.length));
+  const otherCards = cardOrder(cards.filter((c) => !c.attention.length));
+  const nothing = !approvals.length && !waiting.length && !needMe.length;
   return `
     <h2>Waiting on you</h2>
     ${nothing ? '<p class="muted">Nothing needs you right now.</p>' : ''}
     ${approvals.map((a) => approvalCard(a, byId.get(a.session_id))).join('')}
     ${waiting.map(sessionCard).join('')}
+    ${needMe.map((c) => cardCard(c, sessions)).join('')}
     ${prSections(prs, sessions)}
-    ${cards.length ? `<h2>Linear cards</h2>${cardOrder(cards).map((c) => cardCard(c, sessions)).join('')}` : ''}
+    ${otherCards.length ? `<h2>Linear cards</h2>${otherCards.map((c) => cardCard(c, sessions)).join('')}` : ''}
     ${others.length ? `<h2>Working</h2>${others.map(sessionCard).join('')}` : ''}
     ${ended.length ? `<h2>Recently ended</h2>${ended.map(sessionCard).join('')}` : ''}
     ${!sessions.length ? '<p class="muted">No Claude sessions seen yet. Install the hooks and start a session.</p>' : ''}`;

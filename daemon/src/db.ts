@@ -130,6 +130,20 @@ export interface Mention {
   at: string;
 }
 
+export interface AttentionRow {
+  id: number;
+  card_id: string;
+  /** mention | label | stale */
+  reason: string;
+  /** What makes this occurrence unique: the comment id, the label event id, or the quiet-since time. */
+  key: string;
+  detail: string | null;
+  opened_at: string;
+  resolved_at: string | null;
+  resolved_why: string | null;
+  slack_ts: string | null;
+}
+
 export function openDb(path: string) {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -262,6 +276,20 @@ export function openDb(path: string) {
       type TEXT NOT NULL,
       position REAL NOT NULL
     );
+    -- Why a card needs me (VCF-11): one row per occurrence, open until resolved.
+    CREATE TABLE IF NOT EXISTS card_attention (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      card_id TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      key TEXT NOT NULL,
+      detail TEXT,
+      opened_at TEXT NOT NULL,
+      resolved_at TEXT,
+      resolved_why TEXT,
+      slack_ts TEXT,
+      UNIQUE (card_id, reason, key)
+    );
+    CREATE INDEX IF NOT EXISTS card_attention_open ON card_attention(resolved_at, card_id);
     CREATE TABLE IF NOT EXISTS meta (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -576,6 +604,26 @@ export function makeStore(db: Db) {
              WHERE lower(p.title) LIKE ?1 OR lower(p.head_ref) LIKE ?1 ORDER BY p.updated_at DESC LIMIT 50`,
       }[where];
       return db.prepare(sql).all(like) as unknown as Mention[];
+    },
+    /** Opens an attention reason. Returns the row, or null if this occurrence was seen before. */
+    openAttention(a: Pick<AttentionRow, 'card_id' | 'reason' | 'key' | 'detail'>) {
+      const r = db
+        .prepare('INSERT OR IGNORE INTO card_attention (card_id, reason, key, detail, opened_at) VALUES (?, ?, ?, ?, ?)')
+        .run(a.card_id, a.reason, a.key, a.detail, now());
+      return r.changes === 1 ? (db.prepare('SELECT * FROM card_attention WHERE id = ?').get(r.lastInsertRowid) as unknown as AttentionRow) : null;
+    },
+    /** After the alert went out: its message, and the time it counts from. */
+    setAttentionSent(id: number, slackTs: string | null) {
+      db.prepare('UPDATE card_attention SET slack_ts = ?, opened_at = ? WHERE id = ?').run(slackTs, now(), id);
+    },
+    resolveAttention(id: number, why: string) {
+      db.prepare('UPDATE card_attention SET resolved_at = ?, resolved_why = ? WHERE id = ? AND resolved_at IS NULL').run(now(), why, id);
+    },
+    openAttentionFor(cardId: string) {
+      return db.prepare('SELECT * FROM card_attention WHERE card_id = ? AND resolved_at IS NULL ORDER BY id').all(cardId) as unknown as AttentionRow[];
+    },
+    allOpenAttention() {
+      return db.prepare('SELECT * FROM card_attention WHERE resolved_at IS NULL ORDER BY id').all() as unknown as AttentionRow[];
     },
     replaceLinearStates(teamId: string, teamKey: string, states: { id: string; name: string; type: string; position: number }[]) {
       db.prepare('DELETE FROM linear_states WHERE team_id = ?').run(teamId);

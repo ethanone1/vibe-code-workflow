@@ -30,6 +30,11 @@ export const config = {
   linearTeams: (env.VCF_LINEAR_TEAMS || '').split(',').map((s) => s.trim()).filter(Boolean),
   // Statuses that alert when a card moves into them, by name. Per team: `M2C:Ready for QA|Review`.
   linearAlertStates: env.VCF_LINEAR_ALERT_STATES || 'Ready,In Review',
+  // "Needs my attention" (VCF-11): which statuses count as being worked on (same format as above),
+  // the label that asks for my input, and how long without activity counts as stale.
+  linearWorkingStates: env.VCF_LINEAR_WORKING_STATES || 'In Progress',
+  linearNeedsInputLabel: env.VCF_LINEAR_NEEDS_INPUT_LABEL || 'needs-input',
+  linearStaleHours: int(env.VCF_LINEAR_STALE_HOURS, 24),
   // Alert on moves you make yourself too.
   linearAlertOwnMoves: env.VCF_LINEAR_ALERT_OWN_MOVES === 'true',
   // Whose PRs alert (GitHub logins, comma-separated). PRs on a Claude session's branch always do.

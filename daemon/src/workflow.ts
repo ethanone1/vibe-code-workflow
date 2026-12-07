@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { colorFor } from './colors.ts';
-import type { ApprovalRow, SessionRow, Store } from './db.ts';
+import type { ApprovalRow, CardRow, SessionRow, Store } from './db.ts';
 import { gitInfo } from './git.ts';
 import * as slack from './slack.ts';
 
@@ -54,6 +54,8 @@ export function createWorkflow(
     onBranchSeen?: (sessionId: string, repo: string, branch: string) => void;
     /** After a prompt is recorded (card identifiers in it attach cards to this session). */
     onPrompt?: (sessionId: string, prompt: string) => void;
+    /** In Progress Linear cards this session works on; its "waiting on you" messages name them. */
+    workingCards?: (sessionId: string) => CardRow[];
   },
 ) {
   const waiters = new Map<string, (d: Decision) => void>();
@@ -135,6 +137,14 @@ export function createWorkflow(
     return slack.post({ ...msg, color: colorFor(s.color).hex, threadTs: parent, broadcast: true });
   }
 
+  /** "📋 VCF-11 Title" for each In Progress card the session works on, so a waiting turn names its cards. */
+  function cardLine(s: SessionRow): slack.Block[] {
+    const cards = opts.workingCards?.(s.id) ?? [];
+    if (!cards.length) return [];
+    const list = cards.slice(0, 3).map((c) => `<${c.url}|${slack.esc(c.identifier)}> ${slack.esc(slack.truncate(c.title, 80))}`);
+    return [slack.context(`📋 Working on ${list.join(', ')}${cards.length > 3 ? ` and ${cards.length - 3} more` : ''}`)];
+  }
+
   // ---------- Turn done ----------
 
   function turnMessage(s: SessionRow, resolved: boolean): Omit<slack.SlackMessage, 'color'> {
@@ -149,6 +159,7 @@ export function createWorkflow(
       text: `${label(s)}: turn done. ${slack.truncate(body.replace(/\s+/g, ' '), 140)}`,
       blocks: [
         slack.section(`*Turn done*\n${slack.esc(slack.truncate(body, 900)) || '_(no text)_'}`),
+        ...cardLine(s),
         slack.actions(slack.button('Open', { actionId: 'open', url: slack.appLink(sessionPath(s)) })),
       ],
     };
@@ -172,6 +183,7 @@ export function createWorkflow(
         text: `${label(s)}: approve ${a.tool_name}? ${slack.truncate(input.replace(/\s+/g, ' '), 100)}`,
         blocks: [
           slack.section(`${head}\n${code}`),
+          ...cardLine(s),
           slack.actions(
             slack.button('Allow', { actionId: 'approval_allow', value: a.id, style: 'primary' }),
             slack.button('Deny', { actionId: 'approval_deny', value: a.id, style: 'danger' }),
