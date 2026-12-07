@@ -14,24 +14,43 @@ export interface SlackMessage {
   broadcast?: boolean;
 }
 
-async function api(method: string, body: Record<string, unknown>) {
+type ApiResult = { ok: true; ts: string; channel?: { id?: string } | string };
+
+async function api(method: string, body: Record<string, unknown>): Promise<ApiResult> {
   if (!slackEnabled) {
     console.log(`[slack dry-run] ${method}`, JSON.stringify(body, null, 2));
-    return { ok: true, ts: `dry-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` } as { ok: true; ts: string };
+    return { ok: true, ts: `dry-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` };
   }
   const res = await fetch(`https://slack.com/api/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json; charset=utf-8', Authorization: `Bearer ${config.slackBotToken}` },
     body: JSON.stringify(body),
   });
-  const json = (await res.json()) as { ok: boolean; error?: string; ts?: string };
+  const json = (await res.json()) as { ok: boolean; error?: string; ts?: string; channel?: { id?: string } | string };
   if (!json.ok) throw new Error(`Slack ${method} failed: ${json.error}`);
-  return json as { ok: true; ts: string };
+  return json as ApiResult;
+}
+
+let resolvedChannel: Promise<string> | null = null;
+
+/**
+ * Where messages go. A member ID (U… / W…) means "DM me": Slack posts those in a DM
+ * conversation (D…), and chat.update only accepts that D… ID, so look it up once.
+ */
+function channel() {
+  if (!/^[UW]/.test(config.slackChannel) || !slackEnabled) return Promise.resolve(config.slackChannel);
+  resolvedChannel ??= api('conversations.open', { users: config.slackChannel })
+    .then((r) => (typeof r.channel === 'object' && r.channel?.id) || config.slackChannel)
+    .catch((err) => {
+      resolvedChannel = null; // try again next time
+      throw err;
+    });
+  return resolvedChannel;
 }
 
 export async function post(msg: SlackMessage) {
   const r = await api('chat.postMessage', {
-    channel: config.slackChannel,
+    channel: await channel(),
     text: msg.text,
     attachments: [{ color: msg.color, blocks: msg.blocks }],
     unfurl_links: false,
@@ -43,7 +62,7 @@ export async function post(msg: SlackMessage) {
 
 export async function update(ts: string, msg: Omit<SlackMessage, 'threadTs' | 'broadcast'>) {
   await api('chat.update', {
-    channel: config.slackChannel,
+    channel: await channel(),
     ts,
     text: msg.text,
     attachments: [{ color: msg.color, blocks: msg.blocks }],
