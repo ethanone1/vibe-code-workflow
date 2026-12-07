@@ -47,7 +47,10 @@ export function summarizeToolInput(tool: string, input: Record<string, unknown> 
   return JSON.stringify(input, null, 2);
 }
 
-export function createWorkflow(store: Store, opts: { holdSeconds: number }) {
+export function createWorkflow(
+  store: Store,
+  opts: { holdSeconds: number; onBranchSeen?: (sessionId: string, repo: string, branch: string) => void },
+) {
   const waiters = new Map<string, (d: Decision) => void>();
   const chains = new Map<string, Promise<unknown>>();
 
@@ -72,6 +75,13 @@ export function createWorkflow(store: Store, opts: { holdSeconds: number }) {
   const where = (s: SessionRow) => [s.repo, s.branch].filter(Boolean).join(' @ ') || s.cwd;
   const sessionPath = (s: SessionRow) => `/sessions/${encodeURIComponent(s.id)}`;
 
+  /** Keeps the session's branch history, which is how PRs find the workflow that made them. */
+  function noteBranch(sessionId: string, repo: string | null, branch: string | null) {
+    if (!repo || !branch) return;
+    store.recordBranch(sessionId, repo, branch);
+    opts.onBranchSeen?.(sessionId, repo, branch);
+  }
+
   async function ensureSession(p: HookPayload) {
     let s = store.getSession(p.session_id);
     if (!s) {
@@ -87,6 +97,7 @@ export function createWorkflow(store: Store, opts: { holdSeconds: number }) {
         transcript_path: p.transcript_path ?? null,
         permission_mode: p.permission_mode ?? null,
       });
+      noteBranch(p.session_id, repo, branch);
       s = store.getSession(p.session_id)!;
     }
     return s;
@@ -258,6 +269,7 @@ export function createWorkflow(store: Store, opts: { holdSeconds: number }) {
         case 'SessionStart': {
           const { branch, repo } = await gitInfo(p.cwd);
           store.updateSession(s.id, { status: 'waiting', branch, repo, cwd: p.cwd });
+          noteBranch(s.id, repo, branch);
           store.addEvent(s.id, e, p.source ?? null);
           break;
         }
@@ -270,8 +282,9 @@ export function createWorkflow(store: Store, opts: { holdSeconds: number }) {
         }
         case 'Stop': {
           if (p.stop_hook_active) break;
-          const { branch } = await gitInfo(p.cwd);
-          store.updateSession(s.id, { status: 'waiting', last_message: p.last_assistant_message ?? null, branch: branch ?? s.branch });
+          const { branch, repo } = await gitInfo(p.cwd);
+          store.updateSession(s.id, { status: 'waiting', last_message: p.last_assistant_message ?? null, branch: branch ?? s.branch, repo: repo ?? s.repo });
+          noteBranch(s.id, repo ?? s.repo, branch);
           store.addEvent(s.id, e, slack.truncate(p.last_assistant_message ?? '', 300));
           s = store.getSession(s.id)!;
           await resolveTurnMessage(s); // replace an older unanswered "turn done"

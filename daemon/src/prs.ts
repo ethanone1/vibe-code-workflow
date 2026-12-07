@@ -100,10 +100,23 @@ export function createPrAlerts(deps: PrAlertDeps) {
 
   function linkedSession(pr: PrRow) {
     if (pr.session_id) return store.getSession(pr.session_id);
-    if (pr.head_ref === pr.base_ref) return undefined;
+    if (pr.link_manual || pr.head_ref === pr.base_ref) return undefined;
     const s = store.sessionForBranch(pr.repo, pr.head_ref);
-    if (s) store.updatePr(pr.repo, pr.number, { session_id: s.id });
+    if (s) link(pr, s.id);
     return s;
+  }
+
+  function link(pr: PrRow, sessionId: string) {
+    store.updatePr(pr.repo, pr.number, { session_id: sessionId });
+    store.addEvent(sessionId, 'PullRequest', `${pr.repo}#${pr.number} linked: ${pr.title}`);
+  }
+
+  /** A session reported a branch: attach any open PR on it that had no workflow yet. */
+  function onBranchSeen(sessionId: string, repo: string, branch: string) {
+    for (const pr of store.unlinkedPrsOnBranch(repo, branch)) {
+      link(pr, sessionId);
+      schedule(pr.repo, pr.number);
+    }
   }
 
   async function evaluateNow(repo: string, number: number) {
@@ -165,7 +178,7 @@ export function createPrAlerts(deps: PrAlertDeps) {
     store.updatePr(repo, number, { alert_state: state });
   }
 
-  return { onGithubEvent, schedule, evaluate, resumeAll };
+  return { onGithubEvent, onBranchSeen, schedule, evaluate, resumeAll };
 }
 
 export type PrAlerts = ReturnType<typeof createPrAlerts>;

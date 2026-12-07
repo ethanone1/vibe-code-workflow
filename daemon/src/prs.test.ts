@@ -175,6 +175,7 @@ test('falls back to stored webhook checks when GitHub cannot be read', async () 
 test('posts in the thread of the Claude session on that branch', async () => {
   const t = setup();
   t.store.insertSession({ id: 's1', cwd: '/x', repo: 'org/REPO', branch: 'feature', title: 't', color: 2, status: 'waiting', transcript_path: null, permission_mode: null });
+  t.store.recordBranch('s1', 'org/REPO', 'feature');
   t.pr('aaa');
   t.setChecks([t.run('completed', 'success')]);
   await t.evaluate();
@@ -190,6 +191,71 @@ test("other people's PRs stay quiet when authors are set, unless on a session's 
   await t.evaluate();
   assert.equal(t.log.length, 0);
   t.store.insertSession({ id: 's1', cwd: '/x', repo: 'Org/repo', branch: 'feature', title: 't', color: 0, status: 'waiting', transcript_path: null, permission_mode: null });
+  t.store.recordBranch('s1', 'Org/repo', 'feature');
+  t.alerts.onBranchSeen('s1', 'Org/repo', 'feature');
   await t.evaluate();
   assert.equal(t.log.length, 1);
+});
+
+const session = (t: ReturnType<typeof setup>, id: string, color = 1) =>
+  t.store.insertSession({ id, cwd: '/x', repo: 'Org/repo', branch: 'main', title: id, color, status: 'waiting', transcript_path: null, permission_mode: null });
+
+test('links by branch history, even after the session moved to another branch', async () => {
+  const t = setup();
+  session(t, 's1');
+  t.store.recordBranch('s1', 'Org/repo', 'feature');
+  t.store.recordBranch('s1', 'Org/repo', 'other'); // session has since switched branches
+  t.pr('aaa');
+  t.setChecks([t.run('completed', 'success')]);
+  await t.evaluate();
+  assert.equal(t.store.getPr('Org/repo', 7)!.session_id, 's1');
+  assert.equal(t.log[0].op, 'thread');
+});
+
+test('prefers the session that most recently worked on the branch', async () => {
+  const t = setup();
+  session(t, 'old');
+  session(t, 'new');
+  t.store.recordBranch('old', 'Org/repo', 'feature');
+  await new Promise((r) => setTimeout(r, 5));
+  t.store.recordBranch('new', 'Org/repo', 'feature');
+  t.pr('aaa');
+  await t.evaluate();
+  assert.equal(t.store.getPr('Org/repo', 7)!.session_id, 'new');
+});
+
+test('a PR that arrives before its session reports the branch is linked later', async () => {
+  const t = setup();
+  t.pr('aaa');
+  await t.evaluate();
+  assert.equal(t.store.getPr('Org/repo', 7)!.session_id, null);
+  session(t, 's1');
+  t.store.recordBranch('s1', 'Org/repo', 'feature');
+  t.alerts.onBranchSeen('s1', 'Org/repo', 'feature');
+  assert.equal(t.store.getPr('Org/repo', 7)!.session_id, 's1');
+  assert.match(t.store.recentEvents('s1')[0].summary ?? '', /Org\/repo#7 linked/);
+});
+
+test('a PR set by hand is never re-linked automatically', async () => {
+  const t = setup();
+  session(t, 's1');
+  t.store.recordBranch('s1', 'Org/repo', 'feature');
+  t.pr('aaa');
+  assert.equal(t.store.setPrSession('Org/repo', 7, null), true); // detached
+  await t.evaluate();
+  t.alerts.onBranchSeen('s1', 'Org/repo', 'feature');
+  assert.equal(t.store.getPr('Org/repo', 7)!.session_id, null);
+  // Later pushes don't undo it either.
+  t.pr('bbb');
+  await t.evaluate();
+  assert.equal(t.store.getPr('Org/repo', 7)!.session_id, null);
+});
+
+test('a PR from the default branch is not linked to whoever sits on main', async () => {
+  const t = setup();
+  session(t, 's1');
+  t.store.recordBranch('s1', 'Org/repo', 'main');
+  t.pr('aaa', { head_ref: 'main' });
+  await t.evaluate();
+  assert.equal(t.store.getPr('Org/repo', 7)!.session_id, null);
 });

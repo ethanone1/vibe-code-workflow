@@ -11,6 +11,13 @@ interface Approval {
   status: 'pending' | 'allowed' | 'denied' | 'expired'; decided_via: string | null; created_at: string;
 }
 
+interface Pr {
+  repo: string; number: number; title: string; head_ref: string; base_ref: string; state: 'open' | 'closed';
+  draft: number; merged: number; url: string; additions: number | null; deletions: number | null;
+  ci: 'none' | 'pending' | 'passed' | 'failed'; updated_at: string;
+  session: { id: string; title: string | null; cwd: string; colorInfo: ColorInfo } | null;
+}
+
 const app = document.getElementById('app')!;
 const updated = document.getElementById('updated')!;
 
@@ -79,8 +86,34 @@ function approvalCard(a: Approval, s?: Session | null) {
   </div>`;
 }
 
+const NEUTRAL = '#64748b';
+
+const prStatus = (p: Pr) =>
+  p.merged ? ['merged', 'Merged'] : p.state === 'closed' ? ['ended', 'Closed'] : p.draft ? ['ended', 'Draft']
+  : p.ci === 'passed' ? ['passed', 'CI passed'] : p.ci === 'failed' ? ['failed', 'CI failed']
+  : p.ci === 'pending' ? ['working', 'CI running'] : ['ended', 'No CI'];
+
+/** A PR card with a picker to move it to another workflow or detach it. */
+function prCard(p: Pr, sessions: Session[]) {
+  const [cls, label] = prStatus(p);
+  const size = p.additions != null && p.deletions != null ? ` · +${p.additions} −${p.deletions}` : '';
+  const choices = sessions.filter((s) => s.status !== 'ended' || s.id === p.session?.id);
+  const options = [
+    `<option value="">No workflow</option>`,
+    ...choices.map((s) => `<option value="${h(s.id)}"${s.id === p.session?.id ? ' selected' : ''}>${h(s.colorInfo.emoji)} ${h(name(s))}</option>`),
+  ].join('');
+  return `<div class="card" style="--wf:${p.session?.colorInfo.hex ?? NEUTRAL}">
+    <div class="row"><strong><a href="${h(p.url)}" target="_blank" rel="noopener">${h(p.title)}</a></strong><span class="pill ${cls}">${label}</span></div>
+    <div class="muted small">${h(p.repo)}#${p.number} · <code>${h(p.head_ref)}</code> → <code>${h(p.base_ref)}</code>${size} · ${ago(p.updated_at)}</div>
+    <label class="small muted pick">Workflow
+      <select data-pr="${h(p.repo)}/${p.number}">${options}</select></label>
+  </div>`;
+}
+
 async function home() {
-  const [sessions, approvals] = await Promise.all([api<Session[]>('/api/sessions'), api<Approval[]>('/api/approvals')]);
+  const [sessions, approvals, prs] = await Promise.all([
+    api<Session[]>('/api/sessions'), api<Approval[]>('/api/approvals'), api<Pr[]>('/api/prs'),
+  ]);
   const byId = new Map(sessions.map((s) => [s.id, s]));
   const waiting = sessions.filter((s) => s.status === 'waiting');
   const others = sessions.filter((s) => s.status === 'working' || s.status === 'needs_approval');
@@ -91,15 +124,19 @@ async function home() {
     ${nothing ? '<p class="muted">Nothing needs you right now.</p>' : ''}
     ${approvals.map((a) => approvalCard(a, byId.get(a.session_id))).join('')}
     ${waiting.map(sessionCard).join('')}
+    ${prs.length ? `<h2>Open pull requests</h2>${prs.map((p) => prCard(p, sessions)).join('')}` : ''}
     ${others.length ? `<h2>Working</h2>${others.map(sessionCard).join('')}` : ''}
     ${ended.length ? `<h2>Recently ended</h2>${ended.map(sessionCard).join('')}` : ''}
     ${!sessions.length ? '<p class="muted">No Claude sessions seen yet. Install the hooks and start a session.</p>' : ''}`;
 }
 
 async function sessionPage(id: string) {
-  const { session: s, events, approvals } = await api<{
-    session: Session; events: { event: string; summary: string | null; at: string }[]; approvals: Approval[];
-  }>(`/api/sessions/${encodeURIComponent(id)}`);
+  const [{ session: s, events, approvals, prs }, sessions] = await Promise.all([
+    api<{
+      session: Session; events: { event: string; summary: string | null; at: string }[]; approvals: Approval[]; prs: Pr[];
+    }>(`/api/sessions/${encodeURIComponent(id)}`),
+    api<Session[]>('/api/sessions'),
+  ]);
   return `
     <div class="hero" style="--wf:${s.colorInfo.hex}">
       <h1>${h(s.colorInfo.emoji)} ${h(name(s))}</h1>
@@ -107,6 +144,7 @@ async function sessionPage(id: string) {
       <div><span class="pill ${s.status}">${statusLabel[s.status]}</span></div>
     </div>
     ${approvals.map((a) => approvalCard(a, s)).join('')}
+    ${prs.length ? `<h2>Pull requests</h2>${prs.map((p) => prCard(p, sessions)).join('')}` : ''}
     ${s.last_message ? `<h2>Last reply</h2><div class="card message" style="--wf:${s.colorInfo.hex}">${h(s.last_message)}</div>` : ''}
     <p class="muted small">To reply, open this session in the Claude app (Remote Control) or the terminal.</p>
     <h2>Activity</h2>
@@ -156,7 +194,23 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+document.addEventListener('change', async (e) => {
+  const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('select[data-pr]');
+  if (!sel) return;
+  sel.disabled = true;
+  try {
+    await api(`/api/prs/${sel.dataset.pr}`, { method: 'PUT', body: JSON.stringify({ sessionId: sel.value || null }) });
+  } catch (err) {
+    alert((err as Error).message);
+  }
+  sel.blur();
+  render();
+});
+
+// Don't redraw under an open picker.
+const busy = () => document.activeElement instanceof HTMLSelectElement;
+
 window.addEventListener('popstate', render);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && render());
-setInterval(() => document.visibilityState === 'visible' && render(), 5000);
+setInterval(() => document.visibilityState === 'visible' && !busy() && render(), 5000);
 render();

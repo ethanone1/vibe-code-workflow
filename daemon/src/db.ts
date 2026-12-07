@@ -55,6 +55,8 @@ export interface PrRow {
   head_seen_at: string | null;
   /** What the PR's Slack message shows now, as `state:sha`, so it is only edited on change. */
   alert_state: string | null;
+  /** 1 when you set (or cleared) the workflow by hand; auto-linking leaves it alone. */
+  link_manual: number;
   created_at: string;
   updated_at: string;
 }
@@ -142,6 +144,14 @@ export function openDb(path: string) {
       updated_at TEXT NOT NULL,
       PRIMARY KEY (repo, head_sha, kind, name)
     );
+    CREATE TABLE IF NOT EXISTS session_branches (
+      session_id TEXT NOT NULL,
+      repo TEXT NOT NULL,
+      branch TEXT NOT NULL,
+      seen_at TEXT NOT NULL,
+      PRIMARY KEY (session_id, repo, branch)
+    );
+    CREATE INDEX IF NOT EXISTS session_branches_branch ON session_branches(branch, repo);
     CREATE TABLE IF NOT EXISTS github_deliveries (
       id TEXT PRIMARY KEY,
       event TEXT NOT NULL,
@@ -153,7 +163,17 @@ export function openDb(path: string) {
     const have = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
     for (const [name, type] of Object.entries(cols)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
   };
-  addColumns('prs', { additions: 'INTEGER', deletions: 'INTEGER', changed_files: 'INTEGER', head_seen_at: 'TEXT', alert_state: 'TEXT' });
+  addColumns('prs', {
+    additions: 'INTEGER',
+    deletions: 'INTEGER',
+    changed_files: 'INTEGER',
+    head_seen_at: 'TEXT',
+    alert_state: 'TEXT',
+    link_manual: 'INTEGER NOT NULL DEFAULT 0',
+  });
+  // Seed the branch history from sessions recorded before it existed.
+  db.exec(`INSERT OR IGNORE INTO session_branches (session_id, repo, branch, seen_at)
+           SELECT id, repo, branch, updated_at FROM sessions WHERE repo IS NOT NULL AND branch IS NOT NULL`);
   return db;
 }
 
@@ -232,7 +252,7 @@ export function makeStore(db: Db) {
     },
     /** Inserts or refreshes a PR from GitHub. Keeps our own columns (session_id, slack_ts, alerted_sha). */
     upsertPr(
-      p: Omit<PrRow, 'session_id' | 'slack_ts' | 'alerted_sha' | 'head_seen_at' | 'alert_state' | 'created_at' | 'updated_at'>,
+      p: Omit<PrRow, 'session_id' | 'slack_ts' | 'alerted_sha' | 'head_seen_at' | 'alert_state' | 'link_manual' | 'created_at' | 'updated_at'>,
     ) {
       const t = now();
       db.prepare(
@@ -289,11 +309,45 @@ export function makeStore(db: Db) {
       );
       for (const c of checks) ins.run(repo, sha, c.kind, c.name, c.status, c.conclusion, c.url, now());
     },
-    /** The most recent Claude session on this repo and branch (case-insensitive repo match). */
+    /** Remembers that a session worked on this branch. Returns true the first time. */
+    recordBranch(sessionId: string, repo: string, branch: string) {
+      const t = now();
+      const r = db.prepare('INSERT OR IGNORE INTO session_branches (session_id, repo, branch, seen_at) VALUES (?, ?, ?, ?)').run(sessionId, repo, branch, t);
+      if (r.changes === 0) db.prepare('UPDATE session_branches SET seen_at = ? WHERE session_id = ? AND repo = ? AND branch = ?').run(t, sessionId, repo, branch);
+      return r.changes === 1;
+    },
+    branchesFor(sessionId: string) {
+      return db.prepare('SELECT repo, branch, seen_at FROM session_branches WHERE session_id = ? ORDER BY seen_at DESC').all(sessionId) as {
+        repo: string;
+        branch: string;
+        seen_at: string;
+      }[];
+    },
+    /** The Claude session that most recently worked on this repo and branch (repo matched case-insensitively). */
     sessionForBranch(repo: string, branch: string) {
       return db
-        .prepare('SELECT * FROM sessions WHERE lower(repo) = lower(?) AND branch = ? ORDER BY updated_at DESC LIMIT 1')
-        .get(repo, branch) as SessionRow | undefined;
+        .prepare(
+          `SELECT s.* FROM session_branches b JOIN sessions s ON s.id = b.session_id
+           WHERE b.branch = ? AND lower(b.repo) = lower(?) ORDER BY b.seen_at DESC LIMIT 1`,
+        )
+        .get(branch, repo) as SessionRow | undefined;
+    },
+    /** Open PRs on a branch that have no workflow yet and weren't set by hand. */
+    unlinkedPrsOnBranch(repo: string, branch: string) {
+      return db
+        .prepare(
+          `SELECT * FROM prs WHERE lower(repo) = lower(?) AND head_ref = ? AND head_ref != base_ref
+           AND session_id IS NULL AND link_manual = 0 AND state = 'open'`,
+        )
+        .all(repo, branch) as unknown as PrRow[];
+    },
+    prsForSession(sessionId: string) {
+      return db.prepare('SELECT * FROM prs WHERE session_id = ? ORDER BY updated_at DESC LIMIT 50').all(sessionId) as unknown as PrRow[];
+    },
+    /** Sets a PR's workflow by hand (null = detached). Auto-linking won't change it again. */
+    setPrSession(repo: string, number: number, sessionId: string | null) {
+      const r = db.prepare('UPDATE prs SET session_id = ?, link_manual = 1, updated_at = ? WHERE repo = ? AND number = ?').run(sessionId, now(), repo, number);
+      return r.changes === 1;
     },
     checksFor(repo: string, sha: string) {
       return db.prepare('SELECT * FROM checks WHERE repo = ? AND head_sha = ? ORDER BY kind, name').all(repo, sha) as unknown as CheckRow[];

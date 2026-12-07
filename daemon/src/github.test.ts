@@ -154,3 +154,27 @@ test('applyGithubEvent ignores events without a repository', () => {
   const store = makeStore(openDb(':memory:'));
   assert.match(applyGithubEvent(store, 'pull_request', {}), /ignored/);
 });
+
+test('PUT /api/prs moves a PR to another workflow or detaches it', async () => {
+  const { app, store } = freshApp();
+  await post(app, 'pull_request', prPayload('aaa'));
+  await settle();
+  store.insertSession({ id: 's9', cwd: '/x', repo: 'me/repo', branch: 'x', title: 'Nine', color: 3, status: 'waiting', transcript_path: null, permission_mode: null });
+  const put = (body: unknown) => app.request('/api/prs/me/repo/5', { method: 'PUT', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+
+  const moved = await put({ sessionId: 's9' });
+  assert.equal(moved.status, 200);
+  const view = (await moved.json()) as { session: { id: string; colorInfo: { name: string } } };
+  assert.equal(view.session.id, 's9');
+  assert.equal(view.session.colorInfo.name, 'purple');
+  const page = (await (await app.request('/api/sessions/s9')).json()) as { prs: { number: number }[] };
+  assert.deepEqual(page.prs.map((p) => p.number), [5]);
+
+  assert.equal((await put({ sessionId: null })).status, 200);
+  assert.equal(store.getPr('me/repo', 5)!.session_id, null);
+  assert.equal(store.getPr('me/repo', 5)!.link_manual, 1);
+
+  assert.equal((await put({ sessionId: 'nope' })).status, 404);
+  assert.equal((await put({})).status, 400);
+  assert.equal((await app.request('/api/prs/me/repo/99', { method: 'PUT', body: '{"sessionId":null}' })).status, 404);
+});

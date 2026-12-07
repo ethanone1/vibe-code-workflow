@@ -26,7 +26,8 @@ Desktop ────────────────────────
 - **Turn done**: a Slack message with Claude's last reply. It collapses to "✓ you replied" once
   you send the next prompt, so the channel shows only what's still open.
 - **Needs input** (questions and dialogs): an alert with a link.
-- **Web app**: a "Waiting on you" list, workflow pages with an activity log, and approval pages.
+- **Web app**: a "Waiting on you" list, open PRs, workflow pages with their PRs and an activity
+  log, and approval pages.
 - **Fail-open**: if the daemon is down, the hook exits silently and Claude behaves normally.
 
 - **PR ready**: one GitHub App sends PR and CI events for your repos. When an open, non-draft PR's
@@ -37,6 +38,12 @@ Desktop ────────────────────────
   - Failing CI edits it to ❌ with the failing checks. A PR that fails before it ever passed
     stays quiet.
   - Merging or closing edits it to "Merged" / "Closed".
+  - **Which workflow:** a PR belongs to the Claude session that most recently worked on its branch.
+    The daemon keeps each session's branch history, so a session that has since switched branches
+    still gets its PR. Worktrees work too. If the PR arrives before the session reports the branch,
+    it is linked as soon as the session does. A PR from the default branch isn't linked.
+  - **Move or detach** a PR with the Workflow picker on its card (home page or workflow page).
+    A PR you set by hand is never re-linked automatically.
   - Only your PRs: set `VCF_GITHUB_AUTHORS` to your GitHub login. PRs on a Claude session's
     branch always alert.
   - A commit with no checks at all counts as passed after `VCF_NO_CI_WAIT_SECONDS` (default 180).

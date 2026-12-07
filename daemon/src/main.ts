@@ -8,7 +8,10 @@ import * as slack from './slack.ts';
 import { createWorkflow } from './workflow.ts';
 
 const store = makeStore(openDb(config.dbPath));
-const workflow = createWorkflow(store, { holdSeconds: config.approvalHoldSeconds });
+const workflow = createWorkflow(store, {
+  holdSeconds: config.approvalHoldSeconds,
+  onBranchSeen: (sessionId, repo, branch) => prAlerts.onBranchSeen(sessionId, repo, branch),
+});
 const prAlerts = createPrAlerts({
   store,
   postInSession: workflow.postInSession,

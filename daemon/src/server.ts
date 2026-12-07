@@ -3,7 +3,7 @@ import { extname, join, normalize, sep } from 'node:path';
 import { Hono } from 'hono';
 import { colorFor, palette } from './colors.ts';
 import { config } from './config.ts';
-import type { Store } from './db.ts';
+import type { PrRow, Store } from './db.ts';
 import { goPage } from './go.ts';
 import {
   applyGithubEvent,
@@ -142,17 +142,43 @@ export function publicApp(store: Store, workflow: Workflow, prAlerts?: PrAlerts)
   app.get('/api/sessions/:id', (c) => {
     const s = store.getSession(c.req.param('id'));
     if (!s) return c.json({ error: 'not found' }, 404);
-    return c.json({ session: withColor(s), events: store.recentEvents(s.id), approvals: store.pendingApprovals(s.id) });
+    return c.json({
+      session: withColor(s),
+      events: store.recentEvents(s.id),
+      approvals: store.pendingApprovals(s.id),
+      prs: store.prsForSession(s.id).map(prView),
+      branches: store.branchesFor(s.id),
+    });
   });
 
-  app.get('/api/prs', (c) =>
-    c.json(
-      store.listPrs(c.req.query('state') === 'all' ? 'all' : 'open').map((pr) => {
-        const checks = store.checksFor(pr.repo, pr.head_sha);
-        return { ...pr, ci: ciState(checks), checks };
-      }),
-    ),
-  );
+  const prView = (pr: PrRow) => {
+    const checks = store.checksFor(pr.repo, pr.head_sha);
+    const s = pr.session_id ? store.getSession(pr.session_id) : undefined;
+    return {
+      ...pr,
+      ci: ciState(checks),
+      checks,
+      session: s ? { id: s.id, title: s.title, cwd: s.cwd, colorInfo: colorFor(s.color) } : null,
+    };
+  };
+
+  app.get('/api/prs', (c) => c.json(store.listPrs(c.req.query('state') === 'all' ? 'all' : 'open').map(prView)));
+
+  // Move a PR to another workflow, or detach it (sessionId: null).
+  app.put('/api/prs/:owner/:name/:number', async (c) => {
+    const repo = `${c.req.param('owner')}/${c.req.param('name')}`;
+    const number = Number(c.req.param('number'));
+    const body = await c.req.json<{ sessionId?: string | null }>().catch(() => ({}) as { sessionId?: string | null });
+    if (!('sessionId' in body) || (body.sessionId !== null && typeof body.sessionId !== 'string')) {
+      return c.json({ error: 'sessionId must be a session id or null' }, 400);
+    }
+    const sessionId = body.sessionId ?? null;
+    if (sessionId && !store.getSession(sessionId)) return c.json({ error: 'no such session' }, 404);
+    const before = store.getPr(repo, number);
+    if (!before || !store.setPrSession(repo, number, sessionId)) return c.json({ error: 'no such PR' }, 404);
+    if (sessionId) store.addEvent(sessionId, 'PullRequest', `${repo}#${number} moved here: ${before.title}`);
+    return c.json(prView(store.getPr(repo, number)!));
+  });
 
   app.get('/api/approvals', (c) => c.json(store.pendingApprovals()));
 
