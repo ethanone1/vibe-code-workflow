@@ -49,7 +49,12 @@ export function summarizeToolInput(tool: string, input: Record<string, unknown> 
 
 export function createWorkflow(
   store: Store,
-  opts: { holdSeconds: number; onBranchSeen?: (sessionId: string, repo: string, branch: string) => void },
+  opts: {
+    holdSeconds: number;
+    onBranchSeen?: (sessionId: string, repo: string, branch: string) => void;
+    /** After a prompt is recorded (card identifiers in it attach cards to this session). */
+    onPrompt?: (sessionId: string, prompt: string) => void;
+  },
 ) {
   const waiters = new Map<string, (d: Decision) => void>();
   const chains = new Map<string, Promise<unknown>>();
@@ -277,6 +282,7 @@ export function createWorkflow(
           if (!s.title && p.prompt) store.updateSession(s.id, { title: slack.truncate(p.prompt.replace(/\s+/g, ' ').trim(), 60) });
           store.updateSession(s.id, { status: 'working' });
           store.addEvent(s.id, e, slack.truncate(p.prompt ?? '', 300));
+          if (p.prompt) opts.onPrompt?.(s.id, p.prompt);
           await resolveTurnMessage(store.getSession(s.id)!);
           break;
         }
@@ -339,7 +345,14 @@ export function createWorkflow(
   const postInSession = (s: SessionRow, msg: Omit<slack.SlackMessage, 'color' | 'threadTs' | 'broadcast'>) =>
     serial(s.id, () => alert(store.getSession(s.id) ?? s, msg));
 
-  return { handleEvent, handlePermissionRequest, decide, postInSession };
+  /** A quiet reply in a workflow's thread (no broadcast, so it doesn't notify). */
+  const noteInSession = (s: SessionRow, msg: Omit<slack.SlackMessage, 'color' | 'threadTs' | 'broadcast'>) =>
+    serial(s.id, async () => {
+      const cur = store.getSession(s.id) ?? s;
+      return slack.post({ ...msg, color: colorFor(cur.color).hex, threadTs: await ensureParent(cur), broadcast: false });
+    });
+
+  return { handleEvent, handlePermissionRequest, decide, postInSession, noteInSession };
 }
 
 export type Workflow = ReturnType<typeof createWorkflow>;

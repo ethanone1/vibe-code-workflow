@@ -22,6 +22,10 @@ export interface PrAlertDeps {
   /** Lower-case GitHub logins whose PRs alert. Empty = everyone. PRs linked to a session always alert. */
   authors?: string[];
   now?: () => number;
+  /** A PR with no session on its branch may take the workflow of a Linear card it names. */
+  sessionForPr?: (pr: PrRow) => SessionRow | undefined;
+  /** A PR got a workflow automatically (cards it names can follow). */
+  onLinked?: (pr: PrRow, sessionId: string) => void;
 }
 
 const NO_SESSION_COLOR = '#64748B';
@@ -101,7 +105,7 @@ export function createPrAlerts(deps: PrAlertDeps) {
   function linkedSession(pr: PrRow) {
     if (pr.session_id) return store.getSession(pr.session_id);
     if (pr.link_manual || pr.head_ref === pr.base_ref) return undefined;
-    const s = store.sessionForBranch(pr.repo, pr.head_ref);
+    const s = store.sessionForBranch(pr.repo, pr.head_ref) ?? deps.sessionForPr?.(pr);
     if (s) link(pr, s.id);
     return s;
   }
@@ -109,6 +113,7 @@ export function createPrAlerts(deps: PrAlertDeps) {
   function link(pr: PrRow, sessionId: string) {
     store.updatePr(pr.repo, pr.number, { session_id: sessionId });
     store.addEvent(sessionId, 'PullRequest', `${pr.repo}#${pr.number} linked: ${pr.title}`);
+    deps.onLinked?.(pr, sessionId);
   }
 
   /** A session reported a branch: attach any open PR on it that had no workflow yet. */

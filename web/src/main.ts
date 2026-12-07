@@ -19,6 +19,12 @@ interface Pr {
   session: { id: string; title: string | null; cwd: string; colorInfo: ColorInfo } | null;
 }
 
+interface Card {
+  id: string; identifier: string; title: string; url: string; state_name: string; state_type: string;
+  labels: string[]; assignee_name: string | null; link_manual: number; updated_at: string;
+  session: { id: string; title: string | null; cwd: string; colorInfo: ColorInfo } | null;
+}
+
 interface Check { kind: 'run' | 'suite' | 'status'; name: string; status: string; conclusion: string | null; url: string | null }
 interface Comment { user: string; body: string; created_at: string; url: string; path?: string; line?: number | null; state?: string }
 interface PrFile { filename: string; previous_filename?: string; status: string; additions: number; deletions: number; patch?: string }
@@ -118,11 +124,7 @@ function prSections(prs: Pr[], sessions: Session[]) {
 function prCard(p: Pr, sessions: Session[]) {
   const [cls, label] = prStatus(p);
   const size = p.additions != null && p.deletions != null ? ` · +${p.additions} −${p.deletions}` : '';
-  const choices = sessions.filter((s) => s.status !== 'ended' || s.id === p.session?.id);
-  const options = [
-    `<option value="">No workflow</option>`,
-    ...choices.map((s) => `<option value="${h(s.id)}"${s.id === p.session?.id ? ' selected' : ''}>${h(s.colorInfo.emoji)} ${h(name(s))}</option>`),
-  ].join('');
+  const options = workflowOptions(sessions, p.session?.id);
   return `<div class="card" style="--wf:${p.session?.colorInfo.hex ?? NEUTRAL}">
     <div class="row"><strong><a href="${prHref(p)}" data-link>${h(p.title)}</a></strong><span class="pill ${cls}">${label}</span></div>
     <div class="muted small">${h(p.repo)}#${p.number} · <code>${h(p.head_ref)}</code> → <code>${h(p.base_ref)}</code>${size} · ${ago(p.updated_at)}</div>
@@ -131,9 +133,36 @@ function prCard(p: Pr, sessions: Session[]) {
   </div>`;
 }
 
+const cardStatus = (c: Card) =>
+  c.state_type === 'started' ? 'working' : c.state_type === 'completed' ? 'merged' : 'ended';
+
+/** Workflow picker options; ended sessions only when one is the current choice. */
+function workflowOptions(sessions: Session[], current: string | undefined) {
+  const choices = sessions.filter((s) => s.status !== 'ended' || s.id === current);
+  return [
+    `<option value="">No workflow</option>`,
+    ...choices.map((s) => `<option value="${h(s.id)}"${s.id === current ? ' selected' : ''}>${h(s.colorInfo.emoji)} ${h(name(s))}</option>`),
+  ].join('');
+}
+
+/** A Linear card with a picker to move it to another workflow or detach it. */
+function cardCard(c: Card, sessions: Session[]) {
+  const labels = c.labels.map((l) => `<span class="tag">${h(l)}</span>`).join(' ');
+  return `<div class="card" style="--wf:${c.session?.colorInfo.hex ?? NEUTRAL}">
+    <div class="row"><strong><a href="${h(c.url)}" target="_blank" rel="noopener">${h(c.identifier)}</a> ${h(c.title)}</strong><span class="pill ${cardStatus(c)}">${h(c.state_name)}</span></div>
+    <div class="muted small">${c.assignee_name ? `${h(c.assignee_name)} · ` : ''}${ago(c.updated_at)}${labels ? ` · ${labels}` : ''}</div>
+    <label class="small muted pick">Workflow
+      <select data-card="${h(c.identifier)}">${workflowOptions(sessions, c.session?.id)}</select></label>
+  </div>`;
+}
+
+/** Cards of the same workflow sit together (unattached last), newest first. */
+const cardOrder = (list: Card[]) =>
+  [...list].sort((a, b) => (a.session?.id ?? '~').localeCompare(b.session?.id ?? '~') || b.updated_at.localeCompare(a.updated_at));
+
 async function home() {
-  const [sessions, approvals, prs] = await Promise.all([
-    api<Session[]>('/api/sessions'), api<Approval[]>('/api/approvals'), api<Pr[]>('/api/prs'),
+  const [sessions, approvals, prs, cards] = await Promise.all([
+    api<Session[]>('/api/sessions'), api<Approval[]>('/api/approvals'), api<Pr[]>('/api/prs'), api<Card[]>('/api/cards'),
   ]);
   const byId = new Map(sessions.map((s) => [s.id, s]));
   const waiting = sessions.filter((s) => s.status === 'waiting');
@@ -146,15 +175,16 @@ async function home() {
     ${approvals.map((a) => approvalCard(a, byId.get(a.session_id))).join('')}
     ${waiting.map(sessionCard).join('')}
     ${prSections(prs, sessions)}
+    ${cards.length ? `<h2>Linear cards</h2>${cardOrder(cards).map((c) => cardCard(c, sessions)).join('')}` : ''}
     ${others.length ? `<h2>Working</h2>${others.map(sessionCard).join('')}` : ''}
     ${ended.length ? `<h2>Recently ended</h2>${ended.map(sessionCard).join('')}` : ''}
     ${!sessions.length ? '<p class="muted">No Claude sessions seen yet. Install the hooks and start a session.</p>' : ''}`;
 }
 
 async function sessionPage(id: string) {
-  const [{ session: s, events, approvals, prs }, sessions] = await Promise.all([
+  const [{ session: s, events, approvals, prs, cards }, sessions] = await Promise.all([
     api<{
-      session: Session; events: { event: string; summary: string | null; at: string }[]; approvals: Approval[]; prs: Pr[];
+      session: Session; events: { event: string; summary: string | null; at: string }[]; approvals: Approval[]; prs: Pr[]; cards: Card[];
     }>(`/api/sessions/${encodeURIComponent(id)}`),
     api<Session[]>('/api/sessions'),
   ]);
@@ -166,6 +196,7 @@ async function sessionPage(id: string) {
     </div>
     ${approvals.map((a) => approvalCard(a, s)).join('')}
     ${prs.length ? `<h2>Pull requests</h2>${prs.map((p) => prCard(p, sessions)).join('')}` : ''}
+    ${cards.length ? `<h2>Linear cards</h2>${cards.map((c) => cardCard(c, sessions)).join('')}` : ''}
     ${s.last_message ? `<h2>Last reply</h2><div class="card message" style="--wf:${s.colorInfo.hex}">${h(s.last_message)}</div>` : ''}
     <p class="muted small">To reply, open this session in the Claude app (Remote Control) or the terminal.</p>
     <h2>Activity</h2>
@@ -327,11 +358,12 @@ document.addEventListener('change', async (e) => {
     document.querySelector('.files')?.classList.toggle('wrap', wrapBox.checked);
     return;
   }
-  const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('select[data-pr]');
+  const sel = (e.target as HTMLElement).closest<HTMLSelectElement>('select[data-pr], select[data-card]');
   if (!sel) return;
   sel.disabled = true;
+  const path = sel.dataset.pr ? `/api/prs/${sel.dataset.pr}` : `/api/cards/${encodeURIComponent(sel.dataset.card!)}`;
   try {
-    await api(`/api/prs/${sel.dataset.pr}`, { method: 'PUT', body: JSON.stringify({ sessionId: sel.value || null }) });
+    await api(path, { method: 'PUT', body: JSON.stringify({ sessionId: sel.value || null }) });
   } catch (err) {
     alert((err as Error).message);
   }

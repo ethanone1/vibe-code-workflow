@@ -3,7 +3,8 @@ import { extname, join, normalize, sep } from 'node:path';
 import { Hono } from 'hono';
 import { colorFor, palette } from './colors.ts';
 import { config } from './config.ts';
-import type { PrRow, Store } from './db.ts';
+import type { CardLinker } from './cardLinks.ts';
+import type { CardRow, PrRow, Store } from './db.ts';
 import { goPage } from './go.ts';
 import {
   applyGithubEvent,
@@ -66,10 +67,11 @@ export interface PublicAppOptions {
   fetchChecks?: typeof fetchChecksFromGithub;
   merger?: Merger;
   linear?: { sync: LinearSync; webhookSecret: string };
+  cards?: CardLinker;
 }
 
 export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptions = {}) {
-  const { prAlerts, merger, linear, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
+  const { prAlerts, merger, linear, cards, fetchDetail = fetchPrDetail, fetchChecks = fetchChecksFromGithub } = opts;
   const app = new Hono();
 
   app.get('/healthz', (c) => c.text('ok'));
@@ -201,6 +203,7 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
       approvals: store.pendingApprovals(s.id),
       prs: store.prsForSession(s.id).map(prView),
       branches: store.branchesFor(s.id),
+      cards: store.cardsForSession(s.id).map(cardView),
     });
   });
 
@@ -211,6 +214,15 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
       ...pr,
       ci: ciState(checks),
       checks,
+      session: s ? { id: s.id, title: s.title, cwd: s.cwd, colorInfo: colorFor(s.color) } : null,
+    };
+  };
+
+  const cardView = (card: CardRow) => {
+    const s = card.session_id ? store.getSession(card.session_id) : undefined;
+    return {
+      ...card,
+      labels: JSON.parse(card.labels) as string[],
       session: s ? { id: s.id, title: s.title, cwd: s.cwd, colorInfo: colorFor(s.color) } : null,
     };
   };
@@ -253,23 +265,32 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
     const before = store.getPr(repo, number);
     if (!before || !store.setPrSession(repo, number, sessionId)) return c.json({ error: 'no such PR' }, 404);
     if (sessionId) store.addEvent(sessionId, 'PullRequest', `${repo}#${number} moved here: ${before.title}`);
+    if (sessionId) void cards?.onPrLinked(before).catch((err) => console.error('[vcf] card link:', err));
     return c.json(prView(store.getPr(repo, number)!));
   });
 
   // Linear cards (open ones by default), with their workflow's color.
-  app.get('/api/cards', (c) =>
-    c.json(
-      store.listCards({ open: c.req.query('state') !== 'all' }).map((card) => {
-        const s = card.session_id ? store.getSession(card.session_id) : undefined;
-        return { ...card, labels: JSON.parse(card.labels) as string[], session: s ? { id: s.id, title: s.title, colorInfo: colorFor(s.color) } : null };
-      }),
-    ),
-  );
+  app.get('/api/cards', (c) => c.json(store.listCards({ open: c.req.query('state') !== 'all' }).map(cardView)));
 
   app.get('/api/cards/:identifier', (c) => {
     const card = store.getCardByIdentifier(c.req.param('identifier'));
     if (!card) return c.json({ error: 'not found' }, 404);
-    return c.json({ card: { ...card, labels: JSON.parse(card.labels) }, events: store.cardEvents(card.id), comments: store.cardComments(card.id) });
+    return c.json({ card: cardView(card), events: store.cardEvents(card.id), comments: store.cardComments(card.id) });
+  });
+
+  // Move a card to another workflow, or detach it (sessionId: null).
+  app.put('/api/cards/:identifier', async (c) => {
+    const body = await c.req.json<{ sessionId?: string | null }>().catch(() => ({}) as { sessionId?: string | null });
+    if (!('sessionId' in body) || (body.sessionId !== null && typeof body.sessionId !== 'string')) {
+      return c.json({ error: 'sessionId must be a session id or null' }, 400);
+    }
+    const sessionId = body.sessionId ?? null;
+    if (sessionId && !store.getSession(sessionId)) return c.json({ error: 'no such session' }, 404);
+    const card = store.getCardByIdentifier(c.req.param('identifier'));
+    if (!card) return c.json({ error: 'no such card' }, 404);
+    if (cards) await cards.setByHand(card, sessionId);
+    else store.setCardSession(card.id, sessionId, true);
+    return c.json(cardView(store.getCard(card.id)!));
   });
 
   app.get('/api/approvals', (c) => c.json(store.pendingApprovals()));

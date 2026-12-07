@@ -57,9 +57,21 @@ Desktop ────────────────────────
   - Only your PRs: set `VCF_GITHUB_AUTHORS` to your GitHub login. PRs on a Claude session's
     branch always alert.
   - A commit with no checks at all counts as passed after `VCF_NO_CI_WAIT_SECONDS` (default 180).
+  - A PR with no session on its branch takes the workflow of a Linear card it names (in its title
+    or branch).
+- **Linear cards follow their workflow.** A card belongs to the Claude session working on it. The
+  strongest sign wins, then the most recent session:
+  1. The session worked on the card's Linear branch (`egranger/vcf-9-…`).
+  2. A branch the session worked on names the card (`fix/vcf-9`).
+  3. One of your prompts in the session names it ("start on VCF-9").
+  4. A PR of that session names it in its title or branch.
 
-Not built yet: leaving review comments, Linear (status alerts, "needs attention"
-rules), chatting from the web app, linking PRs and cards to workflows. See the Linear team
+  The card shows on the workflow page in its color, and a quiet note (no notification) goes in
+  the workflow's Slack thread. A card with no match shows in gray. Move or detach a card with the
+  Workflow picker, like a PR; a card you set by hand is never re-linked.
+
+Not built yet: leaving review comments, Linear status alerts and "needs attention" rules,
+a full card page, chatting from the web app. See the Linear team
 **Vibe Code Flow (VCF)**.
 
 ## Setup

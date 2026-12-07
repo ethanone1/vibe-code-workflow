@@ -119,6 +119,13 @@ export interface CardCommentRow {
   created_at: string;
 }
 
+/** A place a session touched that may name a Linear card. */
+export interface Mention {
+  session_id: string;
+  text: string;
+  at: string;
+}
+
 export function openDb(path: string) {
   const db = new DatabaseSync(path);
   db.exec(`
@@ -522,6 +529,45 @@ export function makeStore(db: Db) {
           `SELECT * FROM cards ${opts.open ? "WHERE state_type NOT IN ('completed', 'canceled')" : ''} ORDER BY updated_at DESC LIMIT 500`,
         )
         .all() as unknown as CardRow[];
+    },
+    /** Sets a card's workflow. manual = you chose it (auto-linking leaves it alone afterwards). */
+    setCardSession(id: string, sessionId: string | null, manual: boolean) {
+      const r = db.prepare('UPDATE cards SET session_id = ?, link_manual = ? WHERE id = ?').run(sessionId, manual ? 1 : 0, id);
+      return r.changes === 1;
+    },
+    setCardSlackTs(id: string, ts: string | null) {
+      db.prepare('UPDATE cards SET slack_ts = ? WHERE id = ?').run(ts, id);
+    },
+    cardsForSession(sessionId: string) {
+      return db.prepare('SELECT * FROM cards WHERE session_id = ? ORDER BY updated_at DESC LIMIT 100').all(sessionId) as unknown as CardRow[];
+    },
+    cardByBranchName(branch: string) {
+      return db.prepare('SELECT * FROM cards WHERE lower(branch_name) = lower(?)').get(branch) as CardRow | undefined;
+    },
+    /** The session that most recently worked on this branch, in any repo. */
+    latestSessionOnBranch(branch: string) {
+      return db
+        .prepare(
+          `SELECT b.session_id, b.branch AS text, b.seen_at AS at FROM session_branches b JOIN sessions s ON s.id = b.session_id
+           WHERE lower(b.branch) = lower(?) ORDER BY b.seen_at DESC LIMIT 1`,
+        )
+        .get(branch) as Mention | undefined;
+    },
+    /**
+     * Places a card identifier may appear, newest first: branch names, prompts, and titles or
+     * branches of PRs that have a workflow. `needle` is lower-case; callers check word boundaries.
+     */
+    mentions(where: 'branch' | 'prompt' | 'pr', needle: string) {
+      const like = `%${needle.toLowerCase()}%`;
+      const sql = {
+        branch: `SELECT b.session_id, b.branch AS text, b.seen_at AS at FROM session_branches b JOIN sessions s ON s.id = b.session_id
+                 WHERE lower(b.branch) LIKE ? ORDER BY b.seen_at DESC LIMIT 50`,
+        prompt: `SELECT e.session_id, e.summary AS text, e.at FROM events e JOIN sessions s ON s.id = e.session_id
+                 WHERE e.event = 'UserPromptSubmit' AND lower(e.summary) LIKE ? ORDER BY e.id DESC LIMIT 50`,
+        pr: `SELECT p.session_id, p.title || ' ' || p.head_ref AS text, p.updated_at AS at FROM prs p JOIN sessions s ON s.id = p.session_id
+             WHERE lower(p.title) LIKE ?1 OR lower(p.head_ref) LIKE ?1 ORDER BY p.updated_at DESC LIMIT 50`,
+      }[where];
+      return db.prepare(sql).all(like) as unknown as Mention[];
     },
     replaceLinearStates(teamId: string, teamKey: string, states: { id: string; name: string; type: string; position: number }[]) {
       db.prepare('DELETE FROM linear_states WHERE team_id = ?').run(teamId);

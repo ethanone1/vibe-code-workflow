@@ -1,4 +1,5 @@
 import { serve } from '@hono/node-server';
+import { createCardLinker } from './cardLinks.ts';
 import { config, slackEnabled } from './config.ts';
 import { githubApi, githubCreds } from './github.ts';
 import { makeStore, openDb } from './db.ts';
@@ -12,8 +13,15 @@ import { createWorkflow } from './workflow.ts';
 const store = makeStore(openDb(config.dbPath));
 const workflow = createWorkflow(store, {
   holdSeconds: config.approvalHoldSeconds,
-  onBranchSeen: (sessionId, repo, branch) => prAlerts.onBranchSeen(sessionId, repo, branch),
+  onBranchSeen: (sessionId, repo, branch) => {
+    prAlerts.onBranchSeen(sessionId, repo, branch);
+    void cards.onBranchSeen(sessionId, repo, branch).catch(cardFail);
+  },
+  onPrompt: (sessionId, prompt) => void cards.onPrompt(sessionId, prompt).catch(cardFail),
 });
+// Linear cards follow the Claude session working on them.
+const cards = createCardLinker({ store, noteInSession: workflow.noteInSession });
+const cardFail = (err: unknown) => console.error('[vcf] card link:', err instanceof Error ? err.message : err);
 const prAlerts = createPrAlerts({
   store,
   postInSession: workflow.postInSession,
@@ -23,10 +31,17 @@ const prAlerts = createPrAlerts({
   noCiWaitSeconds: config.noCiWaitSeconds,
   debounceMs: 5000,
   authors: config.githubAuthors,
+  sessionForPr: (pr) => cards.sessionForPr(pr),
+  onLinked: (pr) => void cards.onPrLinked(pr).catch(cardFail),
 });
 
 const linearSync = config.linearApiKey
-  ? createLinearSync({ store, gql: linearGql(config.linearApiKey), teams: config.linearTeams })
+  ? createLinearSync({
+      store,
+      gql: linearGql(config.linearApiKey),
+      teams: config.linearTeams,
+      onChange: (ch) => void cards.onCardChange(ch.card, ch.quiet).catch(cardFail),
+    })
   : null;
 
 const merger = createMerger({
@@ -43,6 +58,7 @@ serve({ fetch: hookApp(workflow).fetch, port: config.hookPort, hostname: '127.0.
 serve({ fetch: publicApp(store, workflow, {
     prAlerts,
     merger,
+    cards,
     linear: linearSync ? { sync: linearSync, webhookSecret: config.linearWebhookSecret } : undefined,
   }).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] public  http://127.0.0.1:${i.port}  ->  ${config.publicBaseUrl}`),
@@ -79,6 +95,8 @@ if (!linearSync) {
       );
       await linearSync.backfill();
       await linearSync.poll();
+      const linked = await cards.relinkEverything();
+      if (linked) console.log(`[vcf] linear  attached ${linked} card(s) to the workflows working on them`);
       setInterval(() => void linearSync.poll().catch(fail('poll')), pollSeconds * 1000);
     })
     .catch((err) => {
