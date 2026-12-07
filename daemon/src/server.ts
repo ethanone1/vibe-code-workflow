@@ -146,7 +146,10 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
 
   // Linear webhook. Must bypass Cloudflare Access; the Linear-Signature HMAC is the auth.
   app.post('/linear/webhook', async (c) => {
-    if (!linear?.webhookSecret) return c.text('Linear webhook not set up', 503);
+    if (!linear?.webhookSecret) {
+      console.warn('[vcf] linear  webhook received but VCF_LINEAR_WEBHOOK_SECRET is not set');
+      return c.text('Linear webhook not set up', 503);
+    }
     const raw = Buffer.from(await c.req.arrayBuffer());
     let payload: LinearWebhook;
     try {
@@ -155,6 +158,8 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
       return c.text('bad json', 400);
     }
     if (!verifyLinearSignature(raw, c.req.header('linear-signature'), linear.webhookSecret, payload.webhookTimestamp)) {
+      const age = typeof payload.webhookTimestamp === 'number' ? Math.round((Date.now() - payload.webhookTimestamp) / 1000) : null;
+      console.warn(`[vcf] linear  webhook rejected (${c.req.header('linear-signature') ? 'signature mismatch or stale' : 'no signature'}; age ${age ?? '?'}s)`);
       return c.text('bad signature', 401);
     }
     const delivery = c.req.header('linear-delivery') ?? '';

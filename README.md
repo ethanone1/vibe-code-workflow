@@ -152,6 +152,9 @@ comments. Later features (status alerts, "needs attention", cards in the web app
    URL `https://vcf.<your-domain>/linear/webhook`, for your teams, with **Issues** and
    **Comments** turned on. Put its signing secret in `.env` as `VCF_LINEAR_WEBHOOK_SECRET`, and add
    `linear/webhook` to the Access **Bypass** application (step 3).
+   A webhook set to "All public teams" gets nothing from a **private** team: pick the team itself.
+   You can't change a webhook's team after creating it, so delete it and make a new one. Only one
+   signing secret is read, so this covers one private team (or all your public ones).
 4. Restart the daemon. Its log says `linear  signed in as …; watching …`.
 
 Without a webhook the daemon polls Linear every 60 seconds instead. It's the same data, just up to a
