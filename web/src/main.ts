@@ -1,5 +1,6 @@
 import './style.css';
 import { COLLAPSE_LINES, parsePatch } from './diff.ts';
+import { renderMarkdown } from './markdown.ts';
 
 interface ColorInfo { name: string; hex: string; emoji: string }
 interface Session {
@@ -261,7 +262,7 @@ async function sessionPage(id: string) {
     ${approvals.map((a) => approvalCard(a, s)).join('')}
     ${prs.length ? `<h2>Pull requests</h2>${prs.map((p) => prCard(p, sessions)).join('')}` : ''}
     ${cards.length ? `<h2>Linear cards</h2>${cards.map((c) => cardCard(c, sessions)).join('')}` : ''}
-    ${s.last_message ? `<h2>Last reply</h2><div class="card message" style="--wf:${s.colorInfo.hex}">${h(s.last_message)}</div>` : ''}
+    ${s.last_message ? `<h2>Last reply</h2><div class="card md" style="--wf:${s.colorInfo.hex}">${renderMarkdown(s.last_message)}</div>` : ''}
     <p class="muted small">To reply, open this session in the Claude app (Remote Control) or the terminal.</p>
     <h2>Activity</h2>
     <ul class="events">${events
@@ -277,7 +278,7 @@ const reviewLabel: Record<string, string> = { APPROVED: '✅ approved', CHANGES_
 function commentBlock(c: Comment, what = 'commented') {
   return `<div class="comment">
     <div class="small"><strong>${h(c.user)}</strong> <span class="muted">${h(what)}${c.line ? ` on line ${c.line}` : ''} · <a href="${h(c.url)}" target="_blank" rel="noopener">${ago(c.created_at)}</a></span></div>
-    ${c.body ? `<div class="body">${h(c.body)}</div>` : ''}
+    ${c.body ? `<div class="body md">${renderMarkdown(c.body)}</div>` : ''}
   </div>`;
 }
 
@@ -332,7 +333,7 @@ async function prPage(repo: string, number: string) {
     </div>
     ${prCard(p, sessions).replace('class="card"', 'class="card compact"')}
     ${error ? `<p class="error">Couldn't read this PR from GitHub: ${h(error)}</p>` : ''}
-    ${detail ? `<h2>Description</h2><div class="card message" style="--wf:${color}">${h(detail.body) || '<span class="muted">No description.</span>'}</div>` : ''}
+    ${detail ? `<h2>Description</h2><div class="card md" style="--wf:${color}">${renderMarkdown(detail.body) || '<p class="muted">No description.</p>'}</div>` : ''}
     <h2>Checks</h2>
     ${
       checks.length
@@ -384,10 +385,10 @@ async function cardPage(identifier: string) {
     </div>
     ${cardCard(c, sessions).replace('class="card"', 'class="card compact"')}
     <h2>Description</h2>
-    <div class="card message" style="--wf:${color}">${h(c.description ?? '') || '<span class="muted">No description.</span>'}</div>
+    <div class="card md" style="--wf:${color}">${renderMarkdown(c.description) || '<p class="muted">No description.</p>'}</div>
     ${prs.length ? `<h2>Pull requests</h2>${prs.map((p) => prCard(p, sessions)).join('')}` : ''}
     <h2>Comments</h2>
-    ${comments.map((m) => `<div class="comment"><div class="small"><strong>${h(m.user_name ?? 'Someone')}</strong> <span class="muted">${ago(m.created_at)}</span></div><div class="body">${h(m.body)}</div></div>`).join('') || '<p class="muted small">No comments.</p>'}
+    ${comments.map((m) => `<div class="comment"><div class="small"><strong>${h(m.user_name ?? 'Someone')}</strong> <span class="muted">${ago(m.created_at)}</span></div><div class="body md">${renderMarkdown(m.body)}</div></div>`).join('') || '<p class="muted small">No comments.</p>'}
     <h2>History</h2>
     <ul class="events">${events.map((e) => `<li><span class="muted small">${ago(e.at)}</span> ${h(eventText(e))}${e.actor_name ? ` <span class="muted small">by ${h(e.actor_name)}</span>` : ''}</li>`).join('') || '<li class="muted">Nothing yet.</li>'}</ul>
     <p class="muted small">To change status, assign or comment, <a href="${h(c.url)}" target="_blank" rel="noopener">open it in Linear</a>.</p>`;
