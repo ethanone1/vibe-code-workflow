@@ -3,6 +3,7 @@ import { extname, join, normalize, sep } from 'node:path';
 import { Hono } from 'hono';
 import { colorFor, palette } from './colors.ts';
 import { config } from './config.ts';
+import { isMine } from './cardAlerts.ts';
 import type { CardAttention } from './cardAttention.ts';
 import { names, type CardLinker } from './cardLinks.ts';
 import type { CardRow, PrRow, Store } from './db.ts';
@@ -20,7 +21,7 @@ import {
   type GithubPayload,
 } from './github.ts';
 import { fetchPrDetail, type PrDetail } from './prDetail.ts';
-import { handleLinearWebhook, verifyLinearSignature, type LinearSync, type LinearWebhook } from './linear.ts';
+import { handleLinearWebhook, matchWebhookSecret, type LinearSync, type LinearWebhook, type WebhookSecret } from './linear.ts';
 import type { Merger } from './merge.ts';
 import { fetchChecksFromGithub, parseMergeValue, type PrAlerts } from './prs.ts';
 import * as slack from './slack.ts';
@@ -67,7 +68,7 @@ export interface PublicAppOptions {
   fetchDetail?: (pr: PrRow) => Promise<PrDetail>;
   fetchChecks?: typeof fetchChecksFromGithub;
   merger?: Merger;
-  linear?: { sync: LinearSync; webhookSecret: string };
+  linear?: { sync: LinearSync; secrets: WebhookSecret[] };
   cards?: CardLinker;
   attention?: CardAttention;
 }
@@ -150,8 +151,8 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
 
   // Linear webhook. Must bypass Cloudflare Access; the Linear-Signature HMAC is the auth.
   app.post('/linear/webhook', async (c) => {
-    if (!linear?.webhookSecret) {
-      console.warn('[vcf] linear  webhook received but VCF_LINEAR_WEBHOOK_SECRET is not set');
+    if (!linear?.secrets.length) {
+      console.warn('[vcf] linear  webhook received but no secret is set (VCF_LINEAR_WEBHOOK_SECRETS)');
       return c.text('Linear webhook not set up', 503);
     }
     const raw = Buffer.from(await c.req.arrayBuffer());
@@ -161,10 +162,18 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
     } catch {
       return c.text('bad json', 400);
     }
-    if (!verifyLinearSignature(raw, c.req.header('linear-signature'), linear.webhookSecret, payload.webhookTimestamp)) {
+    const signedBy = matchWebhookSecret(raw, c.req.header('linear-signature'), linear.secrets, payload.webhookTimestamp);
+    if (!signedBy) {
       const age = typeof payload.webhookTimestamp === 'number' ? Math.round((Date.now() - payload.webhookTimestamp) / 1000) : null;
-      console.warn(`[vcf] linear  webhook rejected (${c.req.header('linear-signature') ? 'signature mismatch or stale' : 'no signature'}; age ${age ?? '?'}s)`);
+      console.warn(`[vcf] linear  webhook rejected (${c.req.header('linear-signature') ? 'no secret matches, or stale' : 'no signature'}; age ${age ?? '?'}s)`);
       return c.text('bad signature', 401);
+    }
+    // A team's own webhook only speaks for that team.
+    const teamId = payload.data?.teamId ?? payload.data?.team?.id;
+    const team = teamId ? linear.sync.teamsInfo().find((t) => t.id === teamId) : undefined;
+    if (team && signedBy.scope !== '*' && signedBy.scope !== 'public' && signedBy.scope !== team.key) {
+      console.warn(`[vcf] linear  webhook for ${team.key} signed with the ${signedBy.scope} secret; ignored`);
+      return c.text('wrong team', 401);
     }
     const delivery = c.req.header('linear-delivery') ?? '';
     if (delivery && !store.claimDelivery(`linear:${delivery}`, `linear:${payload.type}`)) return c.json({ ok: true, duplicate: true });
@@ -222,14 +231,13 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
 
   const cardView = (card: CardRow) => {
     const s = card.session_id ? store.getSession(card.session_id) : undefined;
-    const me = store.getMeta('linear_viewer_id');
     const state = store.linearStates(card.team_key).find((st) => st.id === card.state_id);
     return {
       ...card,
       /** Workflow order of the status within its team (Backlog low, In Review high). */
       state_position: state?.position ?? null,
-      /** Assigned to me, unassigned, or being worked on in one of my Claude workflows. */
-      mine: !card.assignee_id || card.assignee_id === me || Boolean(s),
+      /** Assigned to me, or being worked on in one of my Claude workflows. */
+      mine: isMine(store, card),
       labels: JSON.parse(card.labels) as string[],
       session: s ? { id: s.id, title: s.title, cwd: s.cwd, colorInfo: colorFor(s.color) } : null,
       attention: attention?.reasonsFor(card) ?? [],
@@ -314,6 +322,21 @@ export function publicApp(store: Store, workflow: Workflow, opts: PublicAppOptio
     if (cards) await cards.setByHand(card, sessionId);
     else store.setCardSession(card.id, sessionId, true);
     return c.json(cardView(store.getCard(card.id)!));
+  });
+
+  // Settings: which Linear teams to watch, and how each one's changes arrive.
+  app.get('/api/settings/linear', (c) => {
+    if (!linear) return c.json({ enabled: false, teams: [] });
+    return c.json({ enabled: true, teams: linear.sync.teamsInfo() });
+  });
+
+  app.put('/api/settings/linear', async (c) => {
+    if (!linear) return c.json({ error: 'Linear is not set up (VCF_LINEAR_API_KEY)' }, 503);
+    const body = await c.req.json<{ teams?: unknown }>().catch(() => ({}) as { teams?: unknown });
+    if (!Array.isArray(body.teams) || !body.teams.every((k) => typeof k === 'string')) return c.json({ error: 'teams must be a list of team keys' }, 400);
+    const keys = await linear.sync.setTeams(body.teams as string[]);
+    console.log(`[vcf] linear  now watching ${keys.join(', ') || 'no teams'}; ${linear.sync.describe()}`);
+    return c.json({ enabled: true, teams: linear.sync.teamsInfo() });
   });
 
   app.get('/api/approvals', (c) => c.json(store.pendingApprovals()));

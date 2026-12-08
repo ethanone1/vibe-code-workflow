@@ -5,7 +5,7 @@ import { createCardLinker } from './cardLinks.ts';
 import { config, slackEnabled } from './config.ts';
 import { githubApi, githubCreds } from './github.ts';
 import { makeStore, openDb } from './db.ts';
-import { createLinearSync, linearGql } from './linear.ts';
+import { createLinearSync, linearGql, parseWebhookSecrets } from './linear.ts';
 import { createMerger } from './merge.ts';
 import { createPrAlerts, fetchChecksFromGithub } from './prs.ts';
 import { hookApp, publicApp } from './server.ts';
@@ -57,11 +57,13 @@ const attention = createCardAttention({
   staleHours: config.linearStaleHours,
 });
 
+const linearSecrets = parseWebhookSecrets(config.linearWebhookSecrets, config.linearWebhookSecret);
 const linearSync = config.linearApiKey
   ? createLinearSync({
       store,
       gql: linearGql(config.linearApiKey),
       teams: config.linearTeams,
+      secrets: linearSecrets,
       // Link first, so the alert goes in the card's workflow thread.
       onChange: (ch) =>
         void cards
@@ -88,7 +90,7 @@ serve({ fetch: publicApp(store, workflow, {
     merger,
     cards,
     attention,
-    linear: linearSync ? { sync: linearSync, webhookSecret: config.linearWebhookSecret } : undefined,
+    linear: linearSync ? { sync: linearSync, secrets: linearSecrets } : undefined,
   }).fetch, port: config.publicPort, hostname: '127.0.0.1' }, (i) =>
   console.log(`[vcf] public  http://127.0.0.1:${i.port}  ->  ${config.publicBaseUrl}`),
 );
@@ -111,26 +113,23 @@ if (!gh) {
 if (!linearSync) {
   console.log('[vcf] linear  not set up (set VCF_LINEAR_API_KEY in .env)');
 } else {
-  // With a webhook, polling is only a catch-up for missed deliveries; without one, it is the feed.
-  const pollSeconds = config.linearWebhookSecret ? 600 : 60;
   const fail = (what: string) => (err: unknown) => console.error(`[vcf] linear  ${what} failed:`, err instanceof Error ? err.message : err);
   const start = (): Promise<void> =>
     linearSync
     .init()
     .then(async ({ viewer, teams }) => {
-      console.log(
-        `[vcf] linear  signed in as ${viewer.name}; watching ${teams.join(', ') || 'no teams'}; ` +
-          (config.linearWebhookSecret ? `webhook at ${config.publicBaseUrl}/linear/webhook, catch-up poll every ${pollSeconds}s` : `polling every ${pollSeconds}s (no webhook secret)`),
-      );
+      console.log(`[vcf] linear  signed in as ${viewer.name}; watching ${teams.join(', ') || 'no teams'} (change in the web app: Settings)`);
+      console.log(`[vcf] linear  ${linearSync.describe()}; webhook URL ${config.publicBaseUrl}/linear/webhook`);
       await linearSync.backfill();
-      await linearSync.poll();
+      await linearSync.poll(true);
+      // Each team on its own interval: every minute without a webhook, every 10 min with one.
+      setInterval(() => void linearSync.poll().catch(fail('poll')), 60_000);
       const linked = await cards.relinkEverything();
       if (linked) console.log(`[vcf] linear  attached ${linked} card(s) to the workflows working on them`);
       // "No activity" checks, and settling reasons that went away while we weren't looking.
       const sweep = () => void attention.sweep().catch(fail('attention sweep'));
       sweep();
       setInterval(sweep, 10 * 60_000);
-      setInterval(() => void linearSync.poll().catch(fail('poll')), pollSeconds * 1000);
     })
     .catch((err) => {
       fail('start')(err);

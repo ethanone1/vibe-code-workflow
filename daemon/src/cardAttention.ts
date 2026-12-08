@@ -1,4 +1,4 @@
-import { alertsOn, cardPath, type AlertStates } from './cardAlerts.ts';
+import { alertsOn, cardPath, isMine, type AlertStates } from './cardAlerts.ts';
 import { colorFor } from './colors.ts';
 import type { AttentionRow, CardRow, SessionRow, Store } from './db.ts';
 import type { CardChange } from './linear.ts';
@@ -140,7 +140,8 @@ export function createCardAttention(deps: CardAttentionDeps) {
         const a = store.openAttention({ card_id: card.id, reason: 'mention', key: c.id, detail: `${c.user_name ?? 'Someone'}: ${snippet}` });
         if (a) await raise(card, a, c.user_name);
       }
-      for (const e of ch.newEvents) {
+      // The label and "no activity" are about my cards; a mention is about me, whoever's card it is.
+      for (const e of isMine(store, card) ? ch.newEvents : []) {
         if (e.kind !== 'label_added' || (e.to_state ?? '').toLowerCase() !== label || !fresh(e.at) || !hasLabel(card)) continue;
         const a = store.openAttention({ card_id: card.id, reason: 'label', key: e.id, detail: e.actor_name ? `added by ${e.actor_name}` : null });
         if (a) await raise(card, a, e.actor_name);
@@ -175,7 +176,7 @@ export function createCardAttention(deps: CardAttentionDeps) {
         const c = store.getCard(card.id);
         if (!c) return;
         await settle(c);
-        if (!working(c)) return;
+        if (!working(c) || !isMine(store, c)) return;
         const since = lastActivity(c);
         if (now() - Date.parse(since) < limit) return;
         if (store.openAttentionFor(c.id).some((a) => a.reason === 'stale')) return;

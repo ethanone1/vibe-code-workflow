@@ -21,6 +21,39 @@ export function verifyLinearSignature(
   return typeof webhookTimestampMs === 'number' && Math.abs(nowMs - webhookTimestampMs) <= 60_000;
 }
 
+/**
+ * A webhook signing secret and the teams its webhook covers: one team key, `public` (a webhook
+ * for "All public teams"), or `*` (unknown, e.g. the old single VCF_LINEAR_WEBHOOK_SECRET).
+ */
+export interface WebhookSecret {
+  scope: string;
+  secret: string;
+}
+
+/** Reads `VCF_LINEAR_WEBHOOK_SECRETS=VCF:secret,M2C:secret,public:secret` plus the old single secret. */
+export function parseWebhookSecrets(list: string | undefined, single: string | undefined): WebhookSecret[] {
+  const out: WebhookSecret[] = [];
+  for (const raw of (list ?? '').split(',')) {
+    const i = raw.indexOf(':');
+    if (i <= 0) continue;
+    const scope = raw.slice(0, i).trim();
+    const secret = raw.slice(i + 1).trim();
+    if (scope && secret) out.push({ scope: scope.toLowerCase() === 'public' ? 'public' : scope.toUpperCase(), secret });
+  }
+  if (single?.trim()) out.push({ scope: '*', secret: single.trim() });
+  return out;
+}
+
+/** Which named secret's webhook covers a team, if any. (A `*` secret names no team; see coverage.) */
+export function webhookFor(secrets: WebhookSecret[], team: { key: string; private: boolean }) {
+  return secrets.find((s) => s.scope === team.key.toUpperCase()) ?? (team.private ? undefined : secrets.find((s) => s.scope === 'public'));
+}
+
+/** The secret that signed this body, if any (each one checked with a timing-safe compare). */
+export function matchWebhookSecret(rawBody: string | Buffer, signature: string | undefined, secrets: WebhookSecret[], webhookTimestampMs: unknown, nowMs = Date.now()) {
+  return secrets.find((s) => verifyLinearSignature(rawBody, signature, s.secret, webhookTimestampMs, nowMs));
+}
+
 // ---------------------------------------------------------------------------
 // GraphQL client (personal API key)
 // ---------------------------------------------------------------------------
@@ -58,7 +91,7 @@ const ISSUE_FIELDS = `
   comments(first: 50) { nodes { id body createdAt user { id name } } }
 `;
 
-const STATE_FIELDS = `id key name states { nodes { id name type position } }`;
+const STATE_FIELDS = `id key name private states(first: 50) { nodes { id name type position } }`;
 
 type Named = { id: string; name: string } | null;
 
@@ -95,6 +128,7 @@ interface LinearTeam {
   id: string;
   key: string;
   name: string;
+  private: boolean;
   states: { nodes: { id: string; name: string; type: string; position: number }[] };
 }
 
@@ -126,8 +160,10 @@ export function historyToEvents(issue: Pick<LinearIssue, 'id' | 'history'>): Car
 export interface LinearSyncDeps {
   store: Store;
   gql: Gql;
-  /** Team keys to watch. Empty = every team I'm a member of. */
+  /** Team keys to watch until you pick them in the web app's Settings. Empty = every team I'm a member of. */
   teams: string[];
+  /** Webhook secrets, to know which teams only need a slow catch-up poll. */
+  secrets?: WebhookSecret[];
   onChange?: (change: CardChange) => void;
   log?: (msg: string) => void;
 }
@@ -144,35 +180,103 @@ export function createLinearSync(deps: LinearSyncDeps) {
     return next;
   };
 
-  /** Learns who "me" is and which teams to watch, with their statuses. */
+  /** Every team the API key can see (for Settings), and the ones we watch. */
+  let visible: LinearTeam[] = [];
+  let watched: LinearTeam[] = [];
+  const secrets = deps.secrets ?? [];
+  /** When each watched team was last polled (ms), for the per-team poll interval. */
+  const lastPolled = new Map<string, number>();
+
+  /** The team keys to watch: chosen in Settings, else VCF_LINEAR_TEAMS, else every team I'm in. */
+  function chosenKeys(memberKeys: string[]) {
+    const saved = store.getMeta('linear_teams');
+    if (saved) return JSON.parse(saved) as string[];
+    return deps.teams.length ? deps.teams.map((k) => k.toUpperCase()) : memberKeys;
+  }
+
+  function watch(keys: string[]) {
+    watched = visible.filter((t) => keys.includes(t.key));
+    const missing = keys.filter((k) => !visible.some((t) => t.key === k));
+    if (missing.length) log(`can't see team(s) ${missing.join(', ')} with this API key (give the key access to them in Linear)`);
+    for (const t of watched) {
+      store.replaceLinearStates(t.id, t.key, t.states.nodes.map((st) => ({ id: st.id, name: st.name, type: st.type, position: st.position })));
+    }
+    teamIds = new Set(watched.map((t) => t.id));
+  }
+
+  /** Learns who "me" is, the teams the key can see, and which of them to watch, with their statuses. */
   async function init() {
-    const { viewer } = await gql<{ viewer: { id: string; name: string; displayName: string; url: string; teams: { nodes: LinearTeam[] } } }>(
-      `query { viewer { id name displayName url teams { nodes { ${STATE_FIELDS} } } } }`,
-    );
+    const { viewer, teams } = await gql<{
+      viewer: { id: string; name: string; displayName: string; url: string; teams: { nodes: { key: string }[] } };
+      teams: { nodes: LinearTeam[] };
+    }>(`query { viewer { id name displayName url teams { nodes { key } } } teams(first: 100) { nodes { ${STATE_FIELDS} } } }`);
     store.setMeta('linear_viewer_id', viewer.id);
     store.setMeta('linear_viewer_name', viewer.name);
     // For spotting @mentions of me in comments.
     store.setMeta('linear_viewer_handle', viewer.displayName ?? '');
     store.setMeta('linear_viewer_url', viewer.url ?? '');
-    let teams = viewer.teams.nodes;
-    if (deps.teams.length) {
-      const wanted = deps.teams.map((k) => k.toUpperCase());
-      const r = await gql<{ teams: { nodes: LinearTeam[] } }>(`query ($keys: [String!]) { teams(filter: { key: { in: $keys } }) { nodes { ${STATE_FIELDS} } } }`, {
-        keys: wanted,
-      });
-      teams = r.teams.nodes;
-      const missing = wanted.filter((k) => !teams.some((t) => t.key === k));
-      if (missing.length) log(`can't see team(s) ${missing.join(', ')} with this API key`);
+    visible = teams.nodes;
+    watch(chosenKeys(viewer.teams.nodes.map((t) => t.key)));
+    migrateCursor();
+    return { viewer: { id: viewer.id, name: viewer.name }, teams: watched.map((t) => t.key) };
+  }
+
+  /** Before per-team cursors there was one cursor for all teams; teams with cards keep it. */
+  function migrateCursor() {
+    const old = store.getMeta('linear_cursor');
+    if (!old || !store.getMeta('linear_backfilled')) return;
+    for (const t of watched) {
+      if (store.getMeta(`linear_cursor:${t.id}`) || !store.listCards({ open: false }).some((c) => c.team_id === t.id)) continue;
+      store.setMeta(`linear_cursor:${t.id}`, old);
+      store.setMeta(`linear_backfilled:${t.id}`, store.getMeta('linear_backfilled')!);
     }
-    for (const t of teams) {
-      store.replaceLinearStates(
-        t.id,
-        t.key,
-        t.states.nodes.map((s) => ({ id: s.id, name: s.name, type: s.type, position: s.position })),
-      );
-    }
-    teamIds = new Set(teams.map((t) => t.id));
-    return { viewer: { id: viewer.id, name: viewer.name }, teams: teams.map((t) => t.key) };
+  }
+
+  /**
+   * Webhook coverage per team: the secret's scope, or null when the team is only polled. The old
+   * single secret names no team, so it counts only for a team it delivered for in the last day.
+   */
+  const coverage = (t: Pick<LinearTeam, 'id' | 'key' | 'private'>) => {
+    const named = webhookFor(secrets, t)?.scope;
+    if (named) return named;
+    const last = store.getMeta(`linear_delivery:${t.id}`);
+    return secrets.some((s) => s.scope === '*') && last && Date.now() - Date.parse(last) < 86_400_000 ? '*' : null;
+  };
+
+  /** For Settings: every visible team, whether we watch it, and how its changes arrive. */
+  function teamsInfo() {
+    return visible.map((t) => ({
+      id: t.id,
+      key: t.key,
+      name: t.name,
+      private: t.private,
+      watched: teamIds.has(t.id),
+      webhook: coverage(t),
+      lastDelivery: store.getMeta(`linear_delivery:${t.id}`),
+      lastPoll: lastPolled.has(t.id) ? new Date(lastPolled.get(t.id)!).toISOString() : null,
+    }));
+  }
+
+  /** Change the watched teams from Settings: new ones are copied in quietly, dropped ones forgotten. */
+  function setTeams(keys: string[]) {
+    return serial(async () => {
+      const wanted = [...new Set(keys.map((k) => k.toUpperCase()))].filter((k) => visible.some((t) => t.key === k));
+      const before = new Set(teamIds);
+      store.setMeta('linear_teams', JSON.stringify(wanted));
+      watch(wanted);
+      for (const id of before) {
+        if (teamIds.has(id)) continue;
+        const n = store.deleteTeamCards(id);
+        store.setMeta(`linear_backfilled:${id}`, '');
+        store.setMeta(`linear_cursor:${id}`, '');
+        lastPolled.delete(id);
+        log(`stopped watching ${id}: forgot ${n} card(s)`);
+      }
+      return watched.map((t) => t.key);
+    }).then(async (k) => {
+      await backfill();
+      return k;
+    });
   }
 
   const watches = (teamId: string | undefined) => Boolean(teamId && teamIds.has(teamId));
@@ -244,35 +348,66 @@ export function createLinearSync(deps: LinearSyncDeps) {
     return n;
   }
 
-  /** First start: copy every open card in my teams, quietly (no alerts for old news). */
+  /** First time we watch a team: copy its open cards quietly (no alerts for old news). */
   function backfill() {
     return serial(async () => {
-      if (store.getMeta('linear_backfilled')) return 0;
-      const started = new Date().toISOString();
-      const n = await eachIssue({ team: { id: { in: [...teamIds] } }, state: { type: { nin: ['completed', 'canceled'] } } }, (i) => apply(i, true));
-      store.setMeta('linear_cursor', started);
-      store.setMeta('linear_backfilled', started);
-      log(`backfilled ${n} open card(s)`);
-      return n;
+      let total = 0;
+      for (const t of watched) {
+        if (store.getMeta(`linear_backfilled:${t.id}`)) continue;
+        const started = new Date().toISOString();
+        const n = await eachIssue({ team: { id: { eq: t.id } }, state: { type: { nin: ['completed', 'canceled'] } } }, (i) => apply(i, true));
+        store.setMeta(`linear_cursor:${t.id}`, started);
+        store.setMeta(`linear_backfilled:${t.id}`, started);
+        lastPolled.set(t.id, Date.now());
+        log(`backfilled ${n} open card(s) from ${t.key}`);
+        total += n;
+      }
+      return total;
     });
   }
 
-  /** Picks up every card changed since the last poll. Used alone when there's no webhook, and as a catch-up when there is. */
-  function poll() {
+  /** Picks up every card changed since a team's last poll. */
+  function pollTeam(t: LinearTeam) {
     return serial(async () => {
-      if (!teamIds.size) return 0;
-      const since = store.getMeta('linear_cursor') ?? new Date(Date.now() - 86_400_000).toISOString();
+      const since = store.getMeta(`linear_cursor:${t.id}`) || new Date(Date.now() - 86_400_000).toISOString();
       let newest = since;
-      const n = await eachIssue({ team: { id: { in: [...teamIds] } }, updatedAt: { gt: since } }, (i) => {
+      const n = await eachIssue({ team: { id: { eq: t.id } }, updatedAt: { gt: since } }, (i) => {
         apply(i, false);
         if (i.updatedAt > newest) newest = i.updatedAt;
       });
-      store.setMeta('linear_cursor', newest);
+      store.setMeta(`linear_cursor:${t.id}`, newest);
+      lastPolled.set(t.id, Date.now());
       return n;
     });
   }
 
-  return { init, refreshIssue, removeIssue, removeComment, backfill, poll, watches };
+  /**
+   * Polls each watched team that is due: every 60 s for a team no webhook covers, every 10 min
+   * (a catch-up for missed deliveries) for one that is. Call it every minute; `all` polls every team now.
+   */
+  async function poll(all = false) {
+    let n = 0;
+    for (const t of watched) {
+      const every = coverage(t) ? 600_000 : 60_000;
+      if (!all && Date.now() - (lastPolled.get(t.id) ?? 0) < every - 5_000) continue;
+      n += await pollTeam(t);
+    }
+    return n;
+  }
+
+  /** A webhook delivery arrived for a team (shown in Settings). */
+  function noteDelivery(teamId: string | undefined) {
+    if (teamId && teamIds.has(teamId)) store.setMeta(`linear_delivery:${teamId}`, new Date().toISOString());
+  }
+
+  /** For the startup log: which teams get webhooks, and which are polled every minute. */
+  function describe() {
+    const hooked = watched.filter((t) => coverage(t)).map((t) => `${t.key} (${coverage(t) === 'public' ? 'public-teams webhook' : coverage(t) === '*' ? 'webhook' : 'own webhook'})`);
+    const polled = watched.filter((t) => !coverage(t)).map((t) => t.key);
+    return `${hooked.length ? `webhooks: ${hooked.join(', ')}` : 'no webhooks'}; ${polled.length ? `polled every 60s: ${polled.join(', ')}` : 'catch-up poll every 10 min'}`;
+  }
+
+  return { init, refreshIssue, removeIssue, removeComment, backfill, poll, watches, setTeams, teamsInfo, noteDelivery, describe };
 }
 
 export type LinearSync = ReturnType<typeof createLinearSync>;
@@ -289,6 +424,7 @@ export interface LinearWebhook {
 export function handleLinearWebhook(sync: LinearSync, p: LinearWebhook): string {
   if (p.type === 'Issue') {
     const teamId = p.data.teamId ?? p.data.team?.id;
+    sync.noteDelivery(teamId);
     if (teamId && !sync.watches(teamId)) return `Issue ${p.action}: other team, ignored`;
     if (p.action === 'remove') void sync.removeIssue(p.data.id);
     else void sync.refreshIssue(p.data.id).catch((err) => console.error('[vcf] linear refresh:', err instanceof Error ? err.message : err));

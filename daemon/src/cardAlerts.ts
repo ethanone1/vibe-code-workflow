@@ -31,6 +31,12 @@ export function parseAlertStates(spec: string): AlertStates {
   return out;
 }
 
+/** My card: assigned to me, or being worked on in one of my Claude workflows. Only these alert. */
+export const isMine = (store: Store, card: Pick<CardRow, 'assignee_id' | 'session_id'>) => {
+  const me = store.getMeta('linear_viewer_id');
+  return Boolean(card.session_id) || Boolean(me && card.assignee_id === me);
+};
+
 export const alertsOn = (states: AlertStates, teamKey: string, stateName: string) =>
   (states.teams[teamKey.toUpperCase()] ?? states.defaults).includes(stateName.toLowerCase());
 
@@ -85,7 +91,7 @@ export function createCardAlerts(deps: CardAlertDeps) {
     const me = store.getMeta('linear_viewer_id');
     const mine = Boolean(move && me && move.actorId === me);
 
-    if (move && (!mine || deps.ownMoves)) {
+    if (move && isMine(store, card) && (!mine || deps.ownMoves)) {
       // A new alert notifies. Retire the older one first, so only one message is live per card.
       if (card.alert_ts && card.alert_state !== card.state_name) await deps.update(card.alert_ts, { ...movedOnMessage(card, card.alert_state), color }).catch(logErr(card));
       const msg = alertMessage(card, move, session);

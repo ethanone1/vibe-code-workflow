@@ -24,9 +24,13 @@ export const config = {
   // Linear, with VCF_ names so a LINEAR_API_KEY meant for another tool isn't picked up.
   // A personal API key (Settings → Account → Security & Access; read-only is enough).
   linearApiKey: env.VCF_LINEAR_API_KEY || '',
-  // From the webhook (Settings → Administration → API; needs a Linear admin). Blank = poll instead.
+  // Webhook signing secrets (Settings → Administration → API; needs a Linear admin), one per
+  // webhook: `VCF:secret,M2C:secret,public:secret` (`public` = a webhook for "All public teams").
+  // The older single VCF_LINEAR_WEBHOOK_SECRET still works. Teams no webhook covers are polled.
+  linearWebhookSecrets: env.VCF_LINEAR_WEBHOOK_SECRETS || '',
   linearWebhookSecret: env.VCF_LINEAR_WEBHOOK_SECRET || '',
-  // Team keys to watch, comma-separated. Blank = every team you're a member of.
+  // Team keys to watch until you pick them in the web app (Settings), comma-separated.
+  // Blank = every team you're a member of.
   linearTeams: (env.VCF_LINEAR_TEAMS || '').split(',').map((s) => s.trim()).filter(Boolean),
   // Statuses that alert when a card moves into them, by name. Per team: `M2C:Ready for QA|Review`.
   linearAlertStates: env.VCF_LINEAR_ALERT_STATES || 'Ready,In Review',

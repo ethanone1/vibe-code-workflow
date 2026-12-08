@@ -204,10 +204,45 @@ async function home() {
     ${needMe.map((c) => cardCard(c, sessions)).join('')}
     ${prSections(prs, sessions)}
     ${myCards.length ? `<h2>My cards</h2>${cardsByStatus(myCards, sessions)}` : ''}
-    ${theirCards.length ? `<details class="more"><summary>Teammates' cards (${theirCards.length})</summary>${cardsByStatus(theirCards, sessions)}</details>` : ''}
+    ${theirCards.length ? `<details class="more"><summary>Other cards in your teams (${theirCards.length})</summary>${cardsByStatus(
+      [...theirCards].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 60), sessions,
+    )}${theirCards.length > 60 ? `<p class="muted small">Showing the 60 most recently updated.</p>` : ''}</details>` : ''}
     ${others.length ? `<h2>Working</h2>${others.map(sessionCard).join('')}` : ''}
     ${ended.length ? `<h2>Recently ended</h2>${ended.map(sessionCard).join('')}` : ''}
-    ${!sessions.length ? '<p class="muted">No Claude sessions seen yet. Install the hooks and start a session.</p>' : ''}`;
+    ${!sessions.length ? '<p class="muted">No Claude sessions seen yet. Install the hooks and start a session.</p>' : ''}
+    <p class="small"><a href="/settings" data-link>Settings: Linear teams →</a></p>`;
+}
+
+interface LinearTeamInfo {
+  id: string; key: string; name: string; private: boolean; watched: boolean;
+  webhook: string | null; lastDelivery: string | null; lastPoll: string | null;
+}
+
+const webhookText = (t: LinearTeamInfo) =>
+  !t.webhook ? 'no webhook: polled every minute'
+  : t.webhook === 'public' ? '"All public teams" webhook'
+  : t.webhook === '*' ? 'webhook (single secret)'
+  : 'its own webhook';
+
+/** Settings: pick the Linear teams to watch, and see how each one's changes arrive. */
+async function settingsPage() {
+  const s = await api<{ enabled: boolean; teams: LinearTeamInfo[] }>('/api/settings/linear');
+  if (!s.enabled) return `<h1>Settings</h1><p class="muted">Linear isn't set up. Put <code>VCF_LINEAR_API_KEY</code> in <code>.env</code> and restart the daemon.</p>`;
+  const teams = [...s.teams].sort((a, b) => Number(b.watched) - Number(a.watched) || a.key.localeCompare(b.key));
+  return `
+    <h1>Settings</h1>
+    <h2>Linear teams to watch</h2>
+    <p class="muted small">Cards from these teams show here. Alerts are only about your cards (assigned to you, or linked to a workflow) and @mentions of you. Teams your API key can't see aren't listed: give the key access to them in Linear.</p>
+    <form id="teams">
+      ${teams.map((t) => `<label class="card team">
+        <input type="checkbox" name="team" value="${h(t.key)}"${t.watched ? ' checked' : ''}>
+        <span><strong>${h(t.key)}</strong> ${h(t.name)} <span class="muted small">${t.private ? 'private' : 'public'}</span><br>
+        <span class="muted small">${t.watched ? `${webhookText(t)}${t.lastDelivery ? ` · last delivery ${ago(t.lastDelivery)}` : t.webhook ? ' · no delivery yet' : ''}${t.lastPoll ? ` · polled ${ago(t.lastPoll)}` : ''}` : webhookText(t)}</span></span>
+      </label>`).join('')}
+      <div class="actions"><button class="allow" type="submit">Save</button></div>
+      <p id="teams-msg" class="small" hidden></p>
+    </form>
+    <p class="muted small">Webhook secrets live in <code>.env</code> as <code>VCF_LINEAR_WEBHOOK_SECRETS</code> (see the README). A private team needs its own webhook; one "All public teams" webhook covers every public team.</p>`;
 }
 
 async function sessionPage(id: string) {
@@ -373,6 +408,7 @@ async function render() {
     else if ((m = path.match(/^\/approvals\/([^/]+)$/))) html = await approvalPage(decodeURIComponent(m[1]));
     else if ((m = path.match(/^\/prs\/([^/]+\/[^/]+)\/(\d+)$/))) html = await prPage(m[1], m[2]);
     else if ((m = path.match(/^\/cards\/([^/]+)$/))) html = await cardPage(decodeURIComponent(m[1]));
+    else if (path === '/settings') html = await settingsPage();
     else html = await home();
     app.innerHTML = html;
     updated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
@@ -423,6 +459,30 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+document.addEventListener('submit', async (e) => {
+  const form = e.target as HTMLFormElement;
+  if (form.id !== 'teams') return;
+  e.preventDefault();
+  const keys = [...form.querySelectorAll<HTMLInputElement>('input[name=team]:checked')].map((i) => i.value);
+  const btn = form.querySelector('button')!;
+  const msg = document.getElementById('teams-msg')!;
+  btn.disabled = true;
+  btn.textContent = 'Saving… (new teams are copied in)';
+  try {
+    await api('/api/settings/linear', { method: 'PUT', body: JSON.stringify({ teams: keys }) });
+    msg.className = 'small';
+    msg.textContent = `Watching ${keys.join(', ') || 'no teams'}.`;
+    msg.hidden = false;
+    setTimeout(render, 1200);
+  } catch (err) {
+    msg.className = 'small error';
+    msg.textContent = `Couldn't save: ${(err as Error).message}`;
+    msg.hidden = false;
+  }
+  btn.disabled = false;
+  btn.textContent = 'Save';
+});
+
 document.addEventListener('change', async (e) => {
   const wrapBox = e.target as HTMLInputElement;
   if (wrapBox.id === 'wrap') {
@@ -444,7 +504,8 @@ document.addEventListener('change', async (e) => {
 });
 
 // Don't redraw under an open picker, or on a PR page (it would close the files you opened).
-const busy = () => document.activeElement instanceof HTMLSelectElement || location.pathname.startsWith('/prs/');
+const busy = () =>
+  document.activeElement instanceof HTMLSelectElement || location.pathname.startsWith('/prs/') || location.pathname === '/settings';
 
 window.addEventListener('popstate', render);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && render());

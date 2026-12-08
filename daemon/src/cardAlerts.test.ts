@@ -35,12 +35,12 @@ function setup(opts: { ownMoves?: boolean; spec?: string } = {}) {
   const nowIso = () => new Date().toISOString();
   let seq = 0;
   /** Puts the card in `state` and reports the move to the alerts, as the sync would. */
-  const move = async (to: string, from: string | null, actor = 'u-other', extra: { type?: string; team?: string; at?: string } = {}) => {
+  const move = async (to: string, from: string | null, actor = 'u-other', extra: { type?: string; team?: string; at?: string; assignee?: string | null } = {}) => {
     const created = !store.getCard('c1');
     store.upsertCard({
       id: 'c1', identifier: `${extra.team ?? 'VCF'}-10`, team_id: 't1', team_key: extra.team ?? 'VCF', title: 'Card alerts', description: null,
       url: 'https://linear.app/x/issue/VCF-10', state_id: `s-${to}`, state_name: to, state_type: extra.type ?? 'unstarted',
-      assignee_id: null, assignee_name: 'Me', labels: '[]', branch_name: null, priority: 0,
+      assignee_id: extra.assignee === undefined ? 'u-me' : extra.assignee, assignee_name: 'Me', labels: '[]', branch_name: null, priority: 0,
       created_at: nowIso(), updated_at: nowIso(),
     });
     const ev: Ev = { id: `h${++seq}:state`, card_id: 'c1', kind: 'state', from_state: from, to_state: to, actor_id: actor, actor_name: actor === 'u-me' ? 'Me' : 'Other', at: extra.at ?? nowIso() };
@@ -131,4 +131,11 @@ test('a linked card alerts in its workflow thread; team overrides pick the statu
   await move('Ready for QA', 'Ready', 'u-other', { team: 'M2C' });
   assert.deepEqual(log.map((l) => l.op), ['thread']);
   assert.ok(store.recentEvents('s1').some((e) => e.summary === 'M2C-10 moved to Ready for QA'));
+});
+
+test("a teammate's card (not assigned to me, no workflow) never alerts", async () => {
+  const { log, move } = setup();
+  await move('Ready', 'Backlog', 'u-other', { assignee: 'u-pat' });
+  await move('In Review', 'Ready', 'u-other', { assignee: null });
+  assert.equal(log.length, 0);
 });

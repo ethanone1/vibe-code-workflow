@@ -522,6 +522,18 @@ export function makeStore(db: Db) {
         c.assignee_id, c.assignee_name, c.labels, c.branch_name, c.priority, c.created_at, c.updated_at, now(),
       );
     },
+    /** Forgets a team's cards and everything hanging off them. Returns how many cards. */
+    deleteTeamCards(teamId: string) {
+      const ids = (db.prepare('SELECT id FROM cards WHERE team_id = ?').all(teamId) as { id: string }[]).map((r) => r.id);
+      for (const id of ids) {
+        db.prepare('DELETE FROM card_events WHERE card_id = ?').run(id);
+        db.prepare('DELETE FROM card_comments WHERE card_id = ?').run(id);
+        db.prepare('DELETE FROM card_attention WHERE card_id = ?').run(id);
+      }
+      db.prepare('DELETE FROM cards WHERE team_id = ?').run(teamId);
+      db.prepare('DELETE FROM linear_states WHERE team_id = ?').run(teamId);
+      return ids.length;
+    },
     deleteCard(id: string) {
       db.prepare('DELETE FROM cards WHERE id = ?').run(id);
     },

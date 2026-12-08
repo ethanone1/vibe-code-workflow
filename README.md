@@ -75,6 +75,8 @@ Desktop ────────────────────────
   The card shows on the workflow page in its color, and a quiet note (no notification) goes in
   the workflow's Slack thread. A card with no match shows in gray. Move or detach a card with the
   Workflow picker, like a PR; a card you set by hand is never re-linked.
+- **Only your cards alert.** Status, label and no-activity alerts are for cards assigned to you or
+  linked to one of your workflows. A comment that @mentions you alerts whoever's card it is.
 - **Card moved to Ready or In Review**: one Slack alert, in the card's workflow thread and color,
   or on its own (📋) if it has none. It shows the move, the assignee and who moved it, with
   **Open** (the card in the web app) and **Linear** buttons.
@@ -189,17 +191,22 @@ comments. Later features (status alerts, "needs attention", cards in the web app
 1. **API key** (needed): Linear → Settings → Account → Security & Access → new personal API key.
    **Read** access is enough, and you can limit it to the teams you want. Put it in `.env` as
    `VCF_LINEAR_API_KEY`. Don't paste it anywhere else.
-2. **Teams**: `VCF_LINEAR_TEAMS=VCF,M2C` (team keys). Leave it blank to watch every team you're in.
-3. **Webhook** (optional, needs a Linear admin): Settings → Administration → API → new webhook,
-   URL `https://vcf.<your-domain>/linear/webhook`, for your teams, with **Issues** and
-   **Comments** turned on. Put its signing secret in `.env` as `VCF_LINEAR_WEBHOOK_SECRET`, and add
-   `linear/webhook` to the Access **Bypass** application (step 3).
-   A webhook set to "All public teams" gets nothing from a **private** team: pick the team itself.
-   You can't change a webhook's team after creating it, so delete it and make a new one. Only one
-   signing secret is read, so this covers one private team (or all your public ones).
-4. Restart the daemon. Its log says `linear  signed in as …; watching …`.
+2. **Teams**: pick them in the web app under **Settings** (link at the bottom of the home page).
+   It lists every team the API key can see, and whether each is private and has a webhook.
+   Unticking a team drops its cards. `VCF_LINEAR_TEAMS=VCF,M2C` sets the starting choice only;
+   blank means every team you're in. A team missing from the list means the key can't see it.
+3. **Webhooks** (optional, needs a Linear admin): Settings → Administration → API → new webhook,
+   URL `https://vcf.<your-domain>/linear/webhook`, with **Issues** and **Comments** turned on, and
+   add `linear/webhook` to the Access **Bypass** application (step 3).
+   - A webhook set to "All public teams" gets nothing from a **private** team, so each private team
+     needs its own webhook. You can't change a webhook's team after creating it.
+   - Put the signing secrets in `.env`, labeled by what each webhook covers:
+     `VCF_LINEAR_WEBHOOK_SECRETS=VCF:<secret>,M2C:<secret>,public:<secret>`. A team-labeled secret
+     only accepts that team's cards. The old single `VCF_LINEAR_WEBHOOK_SECRET` still works.
+4. Restart the daemon. Its log says `linear  signed in as …; watching …`, then which teams
+   have a webhook and which are polled.
 
-Without a webhook the daemon polls Linear every 60 seconds instead. It's the same data, just up to a
+A team without a webhook is polled every 60 seconds instead. It's the same data, just up to a
 minute late. With a webhook, changes arrive within seconds and a poll every 10 minutes catches
 anything missed. On first start it copies every open card, without alerting.
 

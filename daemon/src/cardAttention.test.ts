@@ -39,11 +39,11 @@ function setup(opts: { staleHours?: number } = {}) {
     now: () => clock,
   });
   const iso = (t = clock) => new Date(t).toISOString();
-  const card = (state = 'In Progress', labels: string[] = [], updated = iso()) => {
+  const card = (state = 'In Progress', labels: string[] = [], updated = iso(), assignee: string | null = 'u-me') => {
     store.upsertCard({
       id: 'c1', identifier: 'VCF-11', team_id: 't1', team_key: 'VCF', title: 'Attention', description: null,
       url: 'https://linear.app/x/issue/VCF-11', state_id: `s-${state}`, state_name: state, state_type: state === 'Done' ? 'completed' : 'started',
-      assignee_id: null, assignee_name: null, labels: JSON.stringify(labels), branch_name: null, priority: 0,
+      assignee_id: assignee, assignee_name: null, labels: JSON.stringify(labels), branch_name: null, priority: 0,
       created_at: iso(clock - 100 * H), updated_at: updated,
     });
     return store.getCard('c1')!;
@@ -167,4 +167,17 @@ test('a linked session counts as activity, and "Claude is waiting" comes from it
   store.setCardSession('c1', null, true);
   await att.sweep();
   assert.equal(log.length, 1);
+});
+
+test("a teammate's card: mentions of me alert, but its label and quiet spells don't", async () => {
+  const { att, log, card, comment, change, labelEvent, tick, iso } = setup();
+  const theirs = card('In Progress', ['needs-input'], iso(), 'u-pat');
+  await change(theirs, { events: [labelEvent('label_added')] });
+  assert.equal(log.length, 0);
+  await change(theirs, { comments: [comment('u-pat', '@egranger can you check?')] });
+  assert.equal(log.length, 1);
+  tick(25 * H);
+  card('In Progress', ['needs-input'], iso(Date.now() - 25 * H), 'u-pat');
+  await att.sweep();
+  assert.equal(log.filter((l) => /No activity/.test(l.text)).length, 0);
 });
